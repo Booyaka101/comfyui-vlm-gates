@@ -1,14 +1,94 @@
-# comfyui-vlm-gates
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/banner-light.svg" />
+    <img alt="comfyui-vlm-gates banner" src=".github/assets/banner-dark.svg" width="100%" />
+  </picture>
+</p>
 
-Multi-VLM consensus gates and quality scoring for AI image pipelines. Catches bad renders before they ship by running them through multiple local Vision-Language Models (via Ollama) with bias-calibrated questions.
+<p align="center">
+  <a href="#quick-start">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-1-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-1-light.svg" />
+      <img alt="Quick Start" src=".github/assets/btn-1-dark.svg" height="34" />
+    </picture>
+  </a>&nbsp;
+  <a href="#pipeline">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg" />
+      <img alt="Gate Pipeline" src=".github/assets/btn-2-dark.svg" height="34" />
+    </picture>
+  </a>&nbsp;
+  <a href="docs/why-bias-calibration.md">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg" />
+      <img alt="Calibration Docs" src=".github/assets/btn-3-dark.svg" height="34" />
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Booyaka101/comfyui-vlm-gates/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/comfyui-vlm-gates/ci.yml?branch=main&style=flat-square&label=ci&labelColor=181816&color=1f6f4a" /></a>
+  <a href="https://github.com/Booyaka101/comfyui-vlm-gates/actions/workflows/guards.yml"><img alt="Guards" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/comfyui-vlm-gates/guards.yml?branch=main&style=flat-square&label=guards&labelColor=181816&color=1f6f4a" /></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-c24d2c?style=flat-square&labelColor=181816" /></a>
+  <a href="#quick-start"><img alt="Node >=18" src="https://img.shields.io/badge/node-%3E%3D18-1f6f4a?style=flat-square&labelColor=181816" /></a>
+  <a href="LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-5c5a54?style=flat-square&labelColor=181816" /></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick Start</a>&nbsp;&middot;&nbsp;<a href="#pipeline">Pipeline</a>&nbsp;&middot;&nbsp;<a href="#telemetry">Telemetry</a>&nbsp;&middot;&nbsp;<a href="#why-bias-calibration-matters">Bias Calibration</a>&nbsp;&middot;&nbsp;<a href="#reference">Reference</a>
+</p>
+
+Multi-VLM consensus gates and quality scoring for AI image pipelines. It runs rendered images through multiple local Vision-Language Models via Ollama with bias-calibrated questions, strict majority voting, and a per-`(model, question)` reliability matrix so broken renders fail before they propagate downstream.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/demo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/demo-light.svg" />
+    <img alt="Illustrative concept-passport-picker terminal run" src=".github/assets/demo-dark.svg" width="100%" />
+  </picture>
+</p>
+
+<p align="center"><sub>Illustrative output format from <code>examples/concept-passport-picker.ts</code>.</sub></p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg" />
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%" />
+</picture>
+
+## Quick Start
+
+Requires Node.js 18+ (running the Vitest 5 test suite uses Node 22+) and a local Ollama server with the VLM models pulled:
+
+```bash
+ollama pull qwen3-vl:32b
+ollama pull qwen3.6:35b           # optional, for multi-model consensus
+ollama pull llama3.2-vision:11b   # optional, fast tie-breaker
+```
+
+Install the package (note: `0.1.0` is currently in-repo until published to npm):
+
+```bash
+npm install comfyui-vlm-gates
+```
+
+Run an identity gate and pick the highest-scoring passing candidate:
 
 ```ts
-import { gradeIdentity, scoreImageQuality, PHOTOREAL_PORTRAIT_RUBRIC } from "comfyui-vlm-gates";
+import {
+  gradeIdentity,
+  pickBestByQuality,
+  PHOTOREAL_PORTRAIT_RUBRIC,
+} from "comfyui-vlm-gates";
 
 // Verify a render still looks like the intended character
 const verdict = await gradeIdentity({
   imagePath: "renders/hero-shot.png",
-  spec: ORMAK_SPEC,                // your IdentityFeature[] schema
+  spec: ORMAK_SPEC,                // your CharacterIdentitySpec schema
   models: ["qwen3-vl:32b", "qwen3.6:35b"],
   reliability: ORC_RELIABILITY,    // optional: exclude biased (model, question) pairs
 });
@@ -21,99 +101,95 @@ if (!verdict.passed) {
 const { winner } = await pickBestByQuality({
   imagePaths: ["candidate-a.png", "candidate-b.png", "candidate-c.png"],
   model: "qwen3-vl:32b",
-  rubric: PHOTOREAL_PORTRAIT_RUBRIC,  // 10 aspects × 10 points = 100 max
+  rubric: PHOTOREAL_PORTRAIT_RUBRIC,  // 10 aspects x 10 points = 100 max
 });
 ```
 
-## Why this exists
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg" />
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%" />
+</picture>
 
-If you're running a diffusion pipeline at scale (auto cast builds, episode keyframes, batch character renders), broken outputs accumulate silently:
+## Pipeline
 
-- A render saves with **vampire fangs** instead of the requested boar tusks. Downstream PuLID locks the bad geometry and propagates it across every angled ref.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/pipeline-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/pipeline-light.svg" />
+    <img alt="comfyui-vlm-gates architecture pipeline" src=".github/assets/pipeline-dark.svg" width="100%" />
+  </picture>
+</p>
+
+Diffusion pipelines running at scale (auto cast builds, episode keyframes, batch character renders) accumulate silent defects whenever `prompt + render + save` skips verification:
+
+- A render saves with **vampire fangs** instead of requested boar tusks, and downstream PuLID locks the bad geometry across every angled ref.
 - A character's scar **mirrors to the wrong cheek** because the model has fragile left/right understanding.
-- An "**extreme close-up on the eyes**" prompt produces a medium head-and-shoulders shot. The canny template was ignored.
+- An **"extreme close-up on the eyes"** prompt produces a medium head-and-shoulders shot when the canny template is ignored.
 - A character with **dark amber eyes** in the passport drifts to **bright blue** in the eye-CU ref because PuLID strength was too loose.
-- A "**T-pose**" reference renders with **arms at sides** because PuLID held the passport's pose.
+- A **"T-pose"** reference renders with **arms at sides** because PuLID held the passport's pose.
 
-These all happened to me in a real pipeline. They're invisible without verification — `prompt + render + save` doesn't have a "did the output match what we asked for" step. This library is that step.
-
-## What it does
-
-Three binary gates + one quality scorer:
+Three binary gates plus one tie-breaking quality scorer cover those failure modes:
 
 | Gate | Catches |
 |------|---------|
-| `gradeIdentity` | "Is this still the same character?" — features must match a spec (braid, scar, age tier, etc) |
-| `gradeAnatomy` | "Does the subject have correct anatomy?" — tusks rooted in lower jaw, 5 fingers, normal eye alignment, no AI artifacts |
-| `gradeFraming` | "Does the framing match the intent?" — extreme close-up rendered tight, wide rendered wide, back-of-head shows no face |
-| `scoreImageQuality` | Rank multiple passing candidates by 10 aspects (skin texture, eye detail, lighting, composition, identity, artifacts, color grading, anatomy, masterpiece bar) |
+| `gradeIdentity` | "Is this still the same character?" Features must match a spec (braid, scar, age tier, etc). |
+| `gradeAnatomy` | "Does the subject have correct anatomy?" Tusks rooted in lower jaw, 5 fingers, normal eye alignment, no AI artifacts. |
+| `gradeFraming` | "Does the framing match the intent?" Extreme close-up rendered tight, wide rendered wide, back-of-head shows no face. |
+| `scoreImageQuality` | Rank multiple passing candidates across 10 aspects (skin texture, eye detail, lighting, composition, wardrobe, artifacts, color grading, anatomy, identity, masterpiece bar). |
 
-All gates run against **multiple VLMs in parallel** with **majority voting**. A reliability matrix lets you exclude specific `(model, question)` pairs that you've calibrated as biased — for example, qwen3-vl:32b has a baked-in cartoon-orc prior that misclassifies tusk anatomy regardless of the actual image, so it's excluded from `tusk_root_position` votes.
+Each gate queries the configured VLMs through Ollama's `/api/generate` endpoint (`format: "json"`, `temperature: 0.05` by default) and applies strict `>50%` majority voting. A reliability matrix filters out known-biased `(model, question)` votes before tallying:
 
-## Why bias calibration matters
-
-Single-VLM gates fail silently when the VLM has a domain bias. Real example from the calibration that drove this lib:
-
-> Take a literal photo of a warthog with two thick lower-jaw tusks pointing UP. Ask qwen3-vl:32b "where are the tusk roots?" with the multi-choice options below_lip / above_lip / at_lip. It will reliably answer **above_lip**. Wrong. Its training has more cartoon-orc-fang images than warthog photos, and the prior dominates literal observation.
-
-Solutions baked into this lib:
-
-1. **Open-ended phrasing**: questions describe what to look for instead of A/B/C/D options. Removes the answer-letter telegraph.
-2. **Multi-VLM consensus**: 2-of-3 majority voting across qwen3-vl, qwen3.6, llama3.2-vision. One model's bias gets outvoted.
-3. **Reliability matrix**: when you find a (model, question) bias via ground-truth calibration, blacklist it. Other models still vote.
-4. **"Medium" as acceptable**: where a binary forces miscategorization (thick/thin → medium tusks become "thin"), the spec includes the middle option as a pass.
-
-The orc preset (`presets/orc-anatomy.ts`) ships with calibrated reliability flags. Build your own for other domains using the same pattern.
-
-## Installation
-
-```bash
-npm install comfyui-vlm-gates
+```diff
+# Illustrative vote trace on ORC_ANATOMY (tusk_root_position)
+- qwen3-vl:32b        -> "above_lip"  [excluded: cartoon-orc prior]
+- llama3.2-vision:11b -> "at_lip"     [excluded: low fine-feature acuity]
++ qwen3.6:35b         -> "below_lip"  [counted -> PASS]
 ```
 
-Requires Node 18+ and a local Ollama server with the VLM models pulled:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg" />
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%" />
+</picture>
 
-```bash
-ollama pull qwen3-vl:32b
-ollama pull qwen3.6:35b           # optional, for 3-way consensus
-ollama pull llama3.2-vision:11b   # optional, fast tie-breaker
-```
+## Telemetry
 
-## Examples
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/metrics-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/metrics-light.svg" />
+    <img alt="comfyui-vlm-gates package structure and defaults" src=".github/assets/metrics-dark.svg" width="100%" />
+  </picture>
+</p>
 
-See the [`examples/`](./examples) directory for runnable scripts:
+All values above are verified directly from `package.json`, `src/gates/quality.ts`, and `src/presets/orc-anatomy.ts`: 10 rubric aspects totaling 100 max points, 3 binary gates plus 1 quality scorer, 5 of 10 `(model, question)` pairs masked out in `ORC_ANATOMY.reliability` (2 for `qwen3-vl:32b`, 3 for `llama3.2-vision:11b`), and 0 external runtime dependencies.
 
-- [`basic-identity.ts`](./examples/basic-identity.ts) — gate one render against a character spec
-- [`concept-passport-picker.ts`](./examples/concept-passport-picker.ts) — render N candidates, gate each, pick best-scoring passer
-- [`retry-with-rejects.ts`](./examples/retry-with-rejects.ts) — render-gate-retry loop with reject archival
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg" />
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%" />
+</picture>
 
-## API
+## Why Bias Calibration Matters
 
-### `gradeIdentity({ imagePath, spec, models, reliability?, contextHint?, config? }) → ConsensusVerdict`
+Single-VLM gates fail silently when the model carries a domain bias. From the calibration run that drove this library:
 
-Verify an image matches a known character's feature spec. Each feature is a yes/no question; the gate fails if any required feature isn't a majority "yes".
+> Take a literal photo of a warthog with two thick lower-jaw tusks pointing UP. Ask `qwen3-vl:32b` "where are the tusk roots?" with the multi-choice options `below_lip` / `above_lip` / `at_lip`. It reliably answers **`above_lip`**. Its training set has more cartoon-orc-fang images than warthog photos, and the prior overrides literal observation.
 
-### `gradeAnatomy({ imagePath, spec, models, config? }) → ConsensusVerdict`
+Four fixes are built in (see [`docs/why-bias-calibration.md`](docs/why-bias-calibration.md) for the full write-up):
 
-Verify subjects have correct anatomy via open-ended questions with acceptable-answer lists. Use `presets/orc-anatomy.ts` or `presets/human-anatomy.ts`, or define your own.
+1. **Open-ended phrasing**: describe what to look for instead of A/B/C/D options, removing the answer-letter telegraph.
+2. **Multi-VLM consensus**: strict majority voting across diverse models (`qwen3-vl:32b`, `qwen3.6:35b`, `llama3.2-vision:11b`) so a single model's bias gets outvoted.
+3. **Reliability matrix**: blacklist any `(model, question)` pair that fails ground-truth calibration while keeping that model's votes on other questions.
+4. **"Medium" as acceptable**: where a binary forces miscategorization (thick/thin turns medium tusks into "thin"), include the middle option as a pass.
 
-### `gradeFraming({ imagePath, intent, models, config? }) → FramingVerdict`
-
-Verify shot composition matches an intent description. Catches "wide rendered as portrait", "close-up rendered as medium", etc.
-
-### `scoreImageQuality({ imagePath, model, rubric?, config? }) → QualityScore`
-
-Rate one image on a configurable rubric (default: 10 cinematic photoreal aspects, 100 max). Use AFTER binary gates have filtered out broken renders — quality scoring among working candidates is for tie-breaking, not finding bugs.
-
-### `pickBestByQuality({ imagePaths, model, rubric?, config? }) → { winner, allScores }`
-
-Score N candidates and return the highest-scoring path. Stable sort means input order is the deterministic tie-breaker.
-
-## Bias calibration: the ground-truth check
-
-When adding a new VLM or new question to your spec, run the model against a **known-correct image** before trusting it on production renders. The orc preset's reliability matrix was built by running a literal warthog photo against each model and checking which questions they got right.
+When adding a new VLM or question, test it against a **known-correct ground-truth photo** before trusting it on production renders:
 
 ```ts
+import { gradeAnatomy } from "comfyui-vlm-gates";
+import { ORC_ANATOMY } from "comfyui-vlm-gates/presets/orc-anatomy";
+
 const groundTruthPath = "warthog-reference-photo.jpg";
 const verdict = await gradeAnatomy({
   imagePath: groundTruthPath,
@@ -121,29 +197,119 @@ const verdict = await gradeAnatomy({
   models: ["qwen3-vl:32b", "qwen3.6:35b"],
 });
 console.log(verdict.perQuestionVotes);
-// Inspect: which models gave wrong answers on which questions?
-// Add those (model, question) pairs to spec.reliability with `false`.
+// Add wrong (model, question) pairs to spec.reliability with `false`.
 ```
 
-## License
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg" />
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%" />
+</picture>
 
-Apache-2.0. © 2026 Booyaka101.
+## Reference
 
-## Contributing
+<details><summary><strong>API &amp; Client Configuration</strong></summary>
+
+### High-level gates
+
+- `gradeIdentity({ imagePath, spec, models, reliability?, contextHint?, config? }) -> Promise<ConsensusVerdict>`
+  Verify an image matches a character's `CharacterIdentitySpec`. Each feature is a yes/no question; the gate fails if any required feature misses strict majority `"yes"` (or any forbidden feature misses `"no"`).
+- `gradeAnatomy({ imagePath, spec, models, config? }) -> Promise<ConsensusVerdict>`
+  Verify subjects have correct anatomy via open-ended questions and `acceptableAnswers` lists. Built-in specs live under `presets/orc-anatomy.ts` and `presets/human-anatomy.ts`.
+- `gradeFraming({ imagePath, intent, models, config? }) -> Promise<FramingVerdict>`
+  Verify shot composition matches a `FramingIntent` description. Evaluates `shot_type`, `subject_count`, `subject_facing`, `match_intent`, and `match_reason`. Fails if more than half of responding models report `"mismatch"`.
+- `scoreImageQuality({ imagePath, model, rubric?, config? }) -> Promise<QualityScore>`
+  Rate one image on a configurable rubric (default: 10 cinematic photoreal aspects, 100 max). Run this after binary gates have filtered out broken renders; it breaks ties among working candidates rather than catching defects.
+- `pickBestByQuality({ imagePaths, model, rubric?, config? }) -> Promise<{ winner, allScores }>`
+  Score N candidates and return the highest-scoring path. Stable descending sort keeps input order as the deterministic tie-breaker.
+
+### Low-level exports
+
+- **VLM client (`src/vlm-client.ts`)**: `askVlm`, `pingModel`, `imageToBase64`, `extractFirstJsonObject`
+- **Consensus (`src/consensus.ts`)**: `tallyVotes`, `majorityAnswer`, `majorityIn`, `buildVoteAudit`
+- **Types (`src/types.ts`)**: `VlmAnswer`, `ConsensusVerdict`, `VlmClientConfig`, `ReliabilityMatrix`
+
+### `VlmClientConfig` defaults
+
+| Option | Default | Notes |
+|--------|---------|-------|
+| `ollamaHost` | `http://127.0.0.1:11434` | Ollama-compatible base URL |
+| `temperature` | `0.05` | Deterministic per-call sampling |
+| `numPredict` | `2048` | Max tokens per response |
+| `timeoutMs` | `120000` | Per-call request timeout in ms (2 min) |
+
+</details>
+
+<details><summary><strong>Presets &amp; Quality Rubric</strong></summary>
+
+### Anatomy presets
+
+- **`ORC_ANATOMY`** ([`src/presets/orc-anatomy.ts`](src/presets/orc-anatomy.ts)): 5 questions (`tusk_root_position`, `tusk_tip_direction`, `tusk_thickness`, `skin_color`, `visible_artifacts`) with calibrated reliability flags excluding `qwen3-vl:32b` on `tusk_root_position` and `tusk_tip_direction`, and `llama3.2-vision:11b` on all three tusk checks.
+- **`HUMAN_ANATOMY`** ([`src/presets/human-anatomy.ts`](src/presets/human-anatomy.ts)): 5 questions (`hand_anatomy`, `eye_alignment`, `ear_count`, `teeth_visible`, `visible_artifacts`).
+
+### Default quality rubric (`PHOTOREAL_PORTRAIT_RUBRIC`)
+
+10 aspects scored 1-10 each (`maxTotal: 100`):
+
+1. `skin_texture`
+2. `eye_detail`
+3. `lighting_cinematography`
+4. `composition_framing`
+5. `wardrobe_detail`
+6. `absence_of_artifacts`
+7. `color_grading`
+8. `anatomy_correctness`
+9. `identity_consistency`
+10. `overall_masterpiece_bar`
+
+</details>
+
+<details><summary><strong>Examples, Development &amp; Contributing</strong></summary>
+
+### Runnable examples
+
+See the [`examples/`](examples) directory:
+
+- [`basic-identity.ts`](examples/basic-identity.ts): gate one render against a character spec
+- [`concept-passport-picker.ts`](examples/concept-passport-picker.ts): gate N candidates and pick the best-scoring passer
+- [`retry-with-rejects.ts`](examples/retry-with-rejects.ts): render-gate-retry loop with reject archival
+
+### Local development
+
+```bash
+git clone https://github.com/Booyaka101/comfyui-vlm-gates.git
+cd comfyui-vlm-gates
+npm ci
+npm run typecheck
+npm test
+npm run build
+npm run lint
+```
+
+### Contributing
 
 PRs welcome. Particular interest in:
+
 - New domain presets (anime characters, product photography, architecture, vehicles)
 - Additional VLM model integrations (Florence-2, InternVL, Pixtral)
 - Calibration data for existing presets across more VLM versions
 
-## Acknowledgments
+</details>
 
-This library was extracted from production use in an AI video pipeline. Real-world bug archive that motivated the design:
+<details><summary><strong>Bug Archive &amp; License</strong></summary>
 
-- `vampire-fang-tusks` (anatomy gate would have caught)
+### Real-world bug archive
+
+Extracted from production use in an AI video pipeline. Each slug below represents a failure that would have shipped without consensus gating:
+
+- `vampire-fang-tusks` (anatomy gate)
 - `bilateral-tattoos-on-both-cheeks` (identity gate with landmark anchoring)
 - `blue-eyes-on-dark-eyed-character` (identity feature: eye color)
 - `T-pose-rendered-as-arms-at-sides` (framing gate: pose intent vs observation)
 - `extreme-close-up-rendered-as-medium-shot` (framing gate: shot type)
 
-Each one is a real failure that would've shipped without this library.
+### License
+
+Apache-2.0. Copyright 2026 Booyaka101. See [`LICENSE`](LICENSE).
+
+</details>

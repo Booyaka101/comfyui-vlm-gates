@@ -1,0 +1,87 @@
+{
+  "title": "comfyui-vlm-gates",
+  "repo_slug": "comfyui-vlm-gates",
+  "category": "AI PIPELINE / QA",
+  "meta_right": "v0.1.0 · TS / NODE · APACHE-2.0",
+  "tagline": "Multi-VLM consensus gates and quality scoring for AI image pipelines using local Ollama models.",
+  "schematic": "media",
+  "status": "beta",
+  "metrics": [
+    ["GATES", "3 BINARY + SCORER"],
+    ["QUALITY RUBRIC", "10 ASPECTS / 100 PTS"],
+    ["PRESETS", "ORC + HUMAN ANATOMY"],
+    ["RUNTIME DEPS", "0 (NODE 18+, OLLAMA)"]
+  ],
+  "buttons": [
+    {"label": "QUICK START", "primary": true},
+    {"label": "GATE PIPELINE"},
+    {"label": "CALIBRATION DOCS"}
+  ],
+  "pipeline": [
+    {
+      "title": "1. RENDER",
+      "lines": ["ComfyUI / Flux / SDXL", "Candidate PNG frames"]
+    },
+    {
+      "title": "2. ASK VLMs",
+      "lines": ["Ollama /api/generate", "format: json, temp 0.05"]
+    },
+    {
+      "title": "3. CONSENSUS",
+      "lines": ["Reliability filter", "Strict >50% majority"],
+      "accent": true
+    },
+    {
+      "title": "4. QUALITY SCORE",
+      "lines": ["10-aspect rubric (100)", "Tie-break passers only"]
+    },
+    {
+      "title": "5. SHIP / RETRY",
+      "lines": ["Promote passing renders", "Archive fails, new seed"]
+    }
+  ],
+  "telemetry_chart": {
+    "subtitle": "VERIFIED PACKAGE STRUCTURE & PRESET CONFIGURATION",
+    "rows": [
+      {
+        "label": "DEFAULT RUBRIC",
+        "pct": 1.0,
+        "value": "10 ASPECTS (100 MAX)",
+        "tone": "accent"
+      },
+      {
+        "label": "GATE COVERAGE",
+        "pct": 0.75,
+        "value": "3 BINARY + 1 SCORER",
+        "tone": "neutral"
+      },
+      {
+        "label": "ORC RELIABILITY",
+        "pct": 0.5,
+        "value": "5/10 PAIRS EXCLUDED",
+        "tone": "forest"
+      },
+      {
+        "label": "RUNTIME DEPS",
+        "pct": 0.05,
+        "value": "0 EXTERNAL PACKAGES",
+        "tone": "forest"
+      }
+    ]
+  },
+  "demo": {
+    "title": "comfyui-vlm-gates · bash",
+    "lines": [
+      {"kind": "cmd", "text": "npx tsx examples/concept-passport-picker.ts a.png b.png c.png"},
+      {"kind": "dim", "text": "Gating 3 candidates..."},
+      {"kind": "accent", "text": "  a.png: FAIL (1) - tusk_root_position: tusks should be rooted in lower jaw"},
+      {"kind": "ok", "text": "  b.png: PASS"},
+      {"kind": "ok", "text": "  c.png: PASS"},
+      {"kind": "out", "text": "2/3 passed. Scoring quality..."},
+      {"kind": "ok", "text": "Winner: b.png - quality 84/100"}
+    ]
+  },
+  "telemetry": {
+    "github_release": true
+  }
+}
