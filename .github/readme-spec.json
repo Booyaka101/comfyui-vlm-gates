@@ -2,7 +2,7 @@
   "title": "comfyui-vlm-gates",
   "repo_slug": "comfyui-vlm-gates",
   "category": "AI PIPELINE / QA",
-  "meta_right": "v0.1.0 · TS / NODE · APACHE-2.0",
+  "meta_right": "v0.2.0 · TS / NODE · APACHE-2.0",
   "tagline": "Multi-VLM consensus gates and quality scoring for AI image pipelines using local Ollama models.",
   "schematic": "media",
   "status": "beta",
