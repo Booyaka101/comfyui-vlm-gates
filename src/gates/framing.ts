@@ -1,23 +1,16 @@
 /**
- * Framing gate — verify a render's shot composition matches a stated intent.
+ * Framing gate: verify a render's shot composition matches a stated intent.
  *
- * Catches:
- *   - "extreme close-up on eyes" rendering as a medium shot
- *   - "wide establishing shot" rendering as a portrait
- *   - "back of head, no face visible" rendering with face visible
- *   - "two-shot, both characters" rendering only one
- *
- * The gate asks the VLM open-ended questions about what's actually in frame
+ * The gate asks the VLM open-ended questions about what is actually in frame
  * (shot type, subject count, subject facing) and compares against intent.
  */
-import { askVlm } from "../vlm-client.js";
-import type { VlmAnswer, VlmClientConfig } from "../types.js";
+import { tallyVotes, majorityIn } from "../consensus.js";
+import { buildAnswersSchema, formatVoteCounts, queryModels } from "./shared.js";
+import type { ReliabilityMatrix, VlmAnswer, VlmClientConfig } from "../types.js";
 
-/** Stated intent for a shot — what the render SHOULD show. */
+/** Stated intent for a shot: what the render SHOULD show. */
 export interface FramingIntent {
-  /** Free-form description of what was requested. The VLM compares
-   *  observation to this. E.g. "extreme close-up on the eyes only,
-   *  no shoulders, top-of-nose framing". */
+  /** Free-form description of what was requested. */
   description: string;
 }
 
@@ -39,7 +32,15 @@ export interface FramingVerdict {
   observations: FramingObservation[];
 }
 
-const FRAMING_SYSTEM = `You are a precise cinematographer evaluating image composition. Describe what you literally see — shot distance, subject count, subject facing direction. Then judge whether the observation matches the stated intent. Output ONLY JSON.`;
+const FRAMING_SYSTEM = `You are a precise cinematographer evaluating image composition. Describe what you literally see: shot distance, subject count, subject facing direction. Then judge whether the observation matches the stated intent. Output ONLY JSON.`;
+
+const FRAMING_SCHEMA = buildAnswersSchema({
+  shot_type: { type: "string" },
+  subject_count: { type: "string" },
+  subject_facing: { type: "string" },
+  match_intent: { type: "string", enum: ["matches", "mismatch"] },
+  match_reason: { type: "string" },
+});
 
 function buildFramingPrompt(intent: string): string {
   return `Examine the image and describe its composition objectively.
@@ -78,37 +79,45 @@ function answerToObservation(a: VlmAnswer): FramingObservation {
 }
 
 /** Run the framing gate against one image using one or more VLMs.
- *  Multi-VLM voting: gate fails if majority say "mismatch". */
+ *  Applies optional reliability filtering to `match_intent` votes and requires
+ *  a strict majority of reliable voters to report `"matches"`. */
 export async function gradeFraming(params: {
   imagePath: string;
   intent: FramingIntent;
   models: string[];
+  reliability?: ReliabilityMatrix;
   config?: VlmClientConfig;
 }): Promise<FramingVerdict> {
-  const { imagePath, intent, models, config } = params;
-  if (models.length === 0) throw new Error("gradeFraming requires at least one VLM model");
+  const { imagePath, intent, models, reliability, config } = params;
 
-  const prompt = buildFramingPrompt(intent.description);
-  const observations: FramingObservation[] = [];
-  const errors: string[] = [];
+  const answers = await queryModels({
+    gateName: "gradeFraming",
+    models,
+    imagePaths: [imagePath],
+    prompt: buildFramingPrompt(intent.description),
+    system: FRAMING_SYSTEM,
+    responseSchema: FRAMING_SCHEMA,
+    config,
+  });
 
-  for (const model of models) {
-    try {
-      const a = await askVlm({ model, imagePath, prompt, system: FRAMING_SYSTEM, config });
-      observations.push(answerToObservation(a));
-    } catch (e) {
-      errors.push(`${model}: ${(e as Error).message}`);
-    }
-  }
-  if (observations.length === 0) {
-    throw new Error(`all ${models.length} VLMs failed:\n  ${errors.join("\n  ")}`);
-  }
-
+  const observations = answers.map(answerToObservation);
+  const votes = tallyVotes("match_intent", answers, reliability);
   const failures: string[] = [];
-  const mismatches = observations.filter(o => o.match_intent === "mismatch");
-  if (mismatches.length > observations.length / 2) {
-    for (const m of mismatches) {
-      failures.push(`${m.model} reports mismatch: shot_type=${m.shot_type}, subject_count=${m.subject_count}, facing=${m.subject_facing} (${m.match_reason})`);
+
+  if (votes.size === 0) {
+    failures.push("match_intent: no votes (no reliable VLMs answered)");
+  } else if (!majorityIn(votes, ["matches"])) {
+    const reliableMismatches = observations.filter(
+      o => o.match_intent === "mismatch" && reliability?.[o.model]?.match_intent !== false,
+    );
+    if (reliableMismatches.length > 0) {
+      for (const m of reliableMismatches) {
+        failures.push(
+          `${m.model} reports mismatch: shot_type=${m.shot_type}, subject_count=${m.subject_count}, facing=${m.subject_facing} (${m.match_reason})`,
+        );
+      }
+    } else {
+      failures.push(`match_intent: expected matches; got [${formatVoteCounts(votes)}]`);
     }
   }
 

@@ -1,16 +1,11 @@
 /**
- * Quality scorer — rank multiple renders by a configurable rubric.
+ * Quality scorer: rank multiple renders by a configurable rubric.
  *
- * Designed for tie-breaking: when multiple candidates pass a binary gate
+ * Designed for tie-breaking: when multiple candidates pass binary gates
  * (identity, anatomy, framing), score each one and pick the highest.
- * Only run this AFTER candidates pass binary gates — it's expensive and
- * doesn't catch broken renders, just ranks among working ones.
- *
- * The default rubric (10 aspects, 1-10 each, total 0-100) is opinionated
- * for cinematic photoreal portraits. Pass a custom rubric for other
- * domains (anime, product shots, architecture, etc).
  */
-import { askVlm } from "../vlm-client.js";
+import { runWithConcurrency } from "../concurrency.js";
+import { askVlm, extractFirstJsonObject } from "../vlm-client.js";
 import type { VlmClientConfig } from "../types.js";
 
 /** Single aspect to rate. */
@@ -43,7 +38,7 @@ export interface QualityScore {
   raw: string;
 }
 
-/** Default rubric: cinematic photoreal portraits. 10 aspects × 10 = 100 max. */
+/** Default rubric: cinematic photoreal portraits. 10 aspects x 10 = 100 max. */
 export const PHOTOREAL_PORTRAIT_RUBRIC: QualityRubric = {
   aspects: [
     { key: "skin_texture",            description: "Visible micro-pores, subsurface scattering, no plastic look. 1=plastic, 10=hasselblad-grade." },
@@ -59,13 +54,16 @@ export const PHOTOREAL_PORTRAIT_RUBRIC: QualityRubric = {
   ],
 };
 
-const QUALITY_SYSTEM = `You are a precise visual critic for cinematic photoreal images. Rate each aspect on a 1-10 integer scale where 1 is unusable and 10 is shipped-grade. Reserve 9-10 for genuinely outstanding work — be honest, not generous. Output ONLY JSON.`;
+const QUALITY_SYSTEM = `You are a precise visual critic for cinematic photoreal images. Rate each aspect on a 1-10 integer scale where 1 is unusable and 10 is shipped-grade. Reserve 9-10 for genuinely outstanding work; be honest, not generous. Output ONLY JSON.`;
 
-function buildQualityPrompt(rubric: QualityRubric): string {
+function buildQualityPrompt(rubric: QualityRubric, hasReference: boolean): string {
   const max = rubric.maxPerAspect ?? 10;
   const items = rubric.aspects.map((a, i) => `${i + 1}. ${a.key}: ${a.description}`).join("\n");
   const fields = rubric.aspects.map(a => `    "${a.key}": <1-${max}>`).join(",\n");
-  return `Rate this image on each aspect (1-${max} each):
+  const lead = hasReference
+    ? `Two images are provided: Image 1 is the canonical reference, and Image 2 is the candidate render. Rate Image 2 on each aspect (1-${max} each), comparing Image 2 against Image 1 for identity consistency:`
+    : `Rate this image on each aspect (1-${max} each):`;
+  return `${lead}
 
 ${items}
 
@@ -80,34 +78,69 @@ ${fields}
 }`;
 }
 
-/** Score one image against a rubric. Single-VLM call (cheap; use after
- *  binary gates have already filtered out broken renders). */
+function buildQualitySchema(rubric: QualityRubric, maxPerAspect: number): Record<string, unknown> {
+  const scoreProperties: Record<string, Record<string, unknown>> = {};
+  for (const aspect of rubric.aspects) {
+    scoreProperties[aspect.key] = { type: "integer", minimum: 1, maximum: maxPerAspect };
+  }
+  return {
+    type: "object",
+    additionalProperties: false,
+    required: ["scores", "notes"],
+    properties: {
+      scores: {
+        type: "object",
+        additionalProperties: false,
+        required: rubric.aspects.map(a => a.key),
+        properties: scoreProperties,
+      },
+      notes: { type: "string" },
+    },
+  };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Score one image against a rubric. Single-VLM call.
+ *  Pass `referenceImagePath` to send `[referenceImagePath, imagePath]` so
+ *  identity_consistency is judged against the canonical reference. */
 export async function scoreImageQuality(params: {
   imagePath: string;
+  referenceImagePath?: string;
   model: string;
   rubric?: QualityRubric;
   config?: VlmClientConfig;
 }): Promise<QualityScore> {
-  const { imagePath, model, rubric = PHOTOREAL_PORTRAIT_RUBRIC, config } = params;
+  const { imagePath, referenceImagePath, model, rubric = PHOTOREAL_PORTRAIT_RUBRIC, config } = params;
   const maxPerAspect = rubric.maxPerAspect ?? 10;
   const maxTotal = rubric.aspects.length * maxPerAspect;
+  const imagePaths = referenceImagePath ? [referenceImagePath, imagePath] : [imagePath];
 
   const a = await askVlm({
     model,
-    imagePath,
-    prompt: buildQualityPrompt(rubric),
+    imagePaths,
+    prompt: buildQualityPrompt(rubric, Boolean(referenceImagePath)),
     system: QUALITY_SYSTEM,
+    responseSchema: buildQualitySchema(rubric, maxPerAspect),
     config,
   });
 
-  // The "answers" wrapper from askVlm may not match this shape exactly because
-  // we used a different output schema. Re-parse the raw response.
-  let parsed: { scores?: Record<string, number>; notes?: string } | null = null;
-  try { parsed = JSON.parse(a.raw); } catch {
-    // Already extracted in askVlm if possible; if not parseable here, leave null
-    parsed = null;
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(a.raw);
+  } catch {
+    parsed = extractFirstJsonObject(a.raw);
   }
-  const rawScores = (parsed?.scores ?? {}) as Record<string, unknown>;
+
+  if (!isPlainObject(parsed) || !isPlainObject(parsed.scores)) {
+    throw new Error(
+      `scoreImageQuality (${model}) returned output without a valid "scores" object: ${a.raw.slice(0, 300)}`,
+    );
+  }
+
+  const rawScores = parsed.scores;
   const scores: Record<string, number> = {};
   let total = 0;
   for (const aspect of rubric.aspects) {
@@ -122,29 +155,29 @@ export async function scoreImageQuality(params: {
     total,
     maxTotal,
     scores,
-    notes: parsed?.notes ?? "",
+    notes: typeof parsed.notes === "string" ? parsed.notes : "",
     raw: a.raw,
   };
 }
 
-/** Pick the best of several images. Scores each and returns the highest.
- *  Ties broken by input order (first-rendered wins, reproducible). */
+/** Pick the best of several images. Scores each with bounded concurrency and
+ *  returns the highest. Ties broken by input order (first-rendered wins). */
 export async function pickBestByQuality(params: {
   imagePaths: string[];
+  referenceImagePath?: string;
   model: string;
   rubric?: QualityRubric;
   config?: VlmClientConfig;
 }): Promise<{ winner: string; allScores: Array<{ path: string; score: QualityScore }> }> {
-  const { imagePaths, model, rubric, config } = params;
+  const { imagePaths, referenceImagePath, model, rubric, config } = params;
   if (imagePaths.length === 0) throw new Error("pickBestByQuality: no images provided");
 
-  const allScores: Array<{ path: string; score: QualityScore }> = [];
-  for (const p of imagePaths) {
-    const score = await scoreImageQuality({ imagePath: p, model, rubric, config });
-    allScores.push({ path: p, score });
-  }
+  const allScores = await runWithConcurrency(imagePaths, config?.concurrency, async p => ({
+    path: p,
+    score: await scoreImageQuality({ imagePath: p, referenceImagePath, model, rubric, config }),
+  }));
 
-  // Sort descending by total. Stable sort means input order is the tie-breaker.
+  // Sort descending by total. Stable sort keeps input order as the deterministic tie-breaker.
   const sorted = [...allScores].sort((a, b) => b.score.total - a.score.total);
   return { winner: sorted[0].path, allScores };
 }

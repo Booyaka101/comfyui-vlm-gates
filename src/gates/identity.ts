@@ -1,16 +1,14 @@
 /**
- * Identity gate — verify a rendered character matches an expected feature spec.
+ * Identity gate: verify a rendered character matches an expected feature spec.
  *
  * Use when you have a known character and want to confirm the render is
  * "still that character" (passport-comparable, post-character-LoRA, etc).
  * Each feature is a yes/no question; failures list missing-required or
  * present-forbidden features.
- *
- * Multi-VLM consensus with reliability filtering — see ../consensus.ts.
  */
-import { askVlm } from "../vlm-client.js";
 import { tallyVotes, majorityIn, buildVoteAudit } from "../consensus.js";
-import type { ConsensusVerdict, VlmAnswer, VlmClientConfig, ReliabilityMatrix } from "../types.js";
+import { buildAnswersSchema, formatVoteCounts, queryModels } from "./shared.js";
+import type { ConsensusVerdict, VlmClientConfig, ReliabilityMatrix } from "../types.js";
 
 /** Feature definition for an identity gate.
  *  - `key`: stable id (e.g. "hair_braid")
@@ -22,7 +20,7 @@ export interface IdentityFeature {
   required: boolean;
 }
 
-/** Identity spec — the expected features for a known character. */
+/** Identity spec: the expected features for a known character. */
 export interface CharacterIdentitySpec {
   name: string;
   features: IdentityFeature[];
@@ -30,9 +28,19 @@ export interface CharacterIdentitySpec {
 
 const IDENTITY_SYSTEM = `You are a precise visual observer. For each yes/no question, answer ONLY based on what you literally see in the image. Do not infer story, do not assume identity. Output ONLY JSON.`;
 
-function buildIdentityPrompt(spec: CharacterIdentitySpec, contextHint: string): string {
-  const items = spec.features.map((f, i) => `${i + 1}. ${f.key}: ${f.question}  Answer "yes" or "no".`).join("\n");
-  return `Examine the image. ${contextHint}
+function buildIdentityPrompt(
+  spec: CharacterIdentitySpec,
+  contextHint: string,
+  hasReference: boolean,
+): string {
+  const items = spec.features
+    .map((f, i) => `${i + 1}. ${f.key}: ${f.question}  Answer "yes" or "no".`)
+    .join("\n");
+  const hintSuffix = contextHint ? ` ${contextHint}` : "";
+  const lead = hasReference
+    ? `Two images are provided: Image 1 is the canonical reference, and Image 2 is the candidate render. Judge Image 2 against Image 1 and the feature list below.${hintSuffix}`
+    : `Examine the image.${hintSuffix}`;
+  return `${lead}
 
 For each question answer literally yes/no based ONLY on what you see.
 
@@ -41,42 +49,44 @@ ${items}
 Respond with ONLY this JSON:
 {
   "answers": {
-${spec.features.map((f) => `    "${f.key}": "<yes | no>"`).join(",\n")}
+${spec.features.map(f => `    "${f.key}": "<yes | no>"`).join(",\n")}
   }
 }`;
 }
 
+function buildIdentitySchema(spec: CharacterIdentitySpec): Record<string, unknown> {
+  const props: Record<string, Record<string, unknown>> = {};
+  for (const f of spec.features) {
+    props[f.key] = { type: "string", enum: ["yes", "no"] };
+  }
+  return buildAnswersSchema(props);
+}
+
 /** Run the identity gate against one image using one or more VLMs.
  *
- *  Pass multiple `models` for consensus voting. The reliability matrix can
- *  exclude specific (model, feature) pairs you've calibrated as biased —
- *  e.g. a model that always says "yes" for tusks regardless of the image. */
+ *  Pass `referenceImagePath` to send `[referenceImagePath, imagePath]` so the
+ *  VLM compares the candidate render directly against the canonical reference. */
 export async function gradeIdentity(params: {
   imagePath: string;
+  referenceImagePath?: string;
   spec: CharacterIdentitySpec;
   contextHint?: string;
   models: string[];
   reliability?: ReliabilityMatrix;
   config?: VlmClientConfig;
 }): Promise<ConsensusVerdict> {
-  const { imagePath, spec, contextHint = "", models, reliability, config } = params;
-  if (models.length === 0) throw new Error("gradeIdentity requires at least one VLM model");
+  const { imagePath, referenceImagePath, spec, contextHint = "", models, reliability, config } = params;
+  const imagePaths = referenceImagePath ? [referenceImagePath, imagePath] : [imagePath];
 
-  const prompt = buildIdentityPrompt(spec, contextHint);
-  const answers: VlmAnswer[] = [];
-  const errors: string[] = [];
-
-  for (const model of models) {
-    try {
-      const a = await askVlm({ model, imagePath, prompt, system: IDENTITY_SYSTEM, config });
-      answers.push(a);
-    } catch (e) {
-      errors.push(`${model}: ${(e as Error).message}`);
-    }
-  }
-  if (answers.length === 0) {
-    throw new Error(`all ${models.length} VLMs failed:\n  ${errors.join("\n  ")}`);
-  }
+  const answers = await queryModels({
+    gateName: "gradeIdentity",
+    models,
+    imagePaths,
+    prompt: buildIdentityPrompt(spec, contextHint, Boolean(referenceImagePath)),
+    system: IDENTITY_SYSTEM,
+    responseSchema: buildIdentitySchema(spec),
+    config,
+  });
 
   const failures: string[] = [];
   const featureKeys = spec.features.map(f => f.key);
@@ -89,10 +99,8 @@ export async function gradeIdentity(params: {
       continue;
     }
     const wantedAnswer = f.required ? "yes" : "no";
-    const passed = majorityIn(votes, [wantedAnswer]);
-    if (!passed) {
-      const voteStr = [...votes.entries()].map(([ans, n]) => `${ans}=${n}`).join(", ");
-      failures.push(`${f.key}: expected ${wantedAnswer} (${f.question}); got [${voteStr}]`);
+    if (!majorityIn(votes, [wantedAnswer])) {
+      failures.push(`${f.key}: expected ${wantedAnswer} (${f.question}); got [${formatVoteCounts(votes)}]`);
     }
   }
 
