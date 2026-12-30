@@ -33,7 +33,7 @@
 <p align="center">
   <a href="https://github.com/Booyaka101/comfyui-vlm-gates/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/comfyui-vlm-gates/ci.yml?branch=main&style=flat-square&label=ci&labelColor=181816&color=1f6f4a" /></a>
   <a href="https://github.com/Booyaka101/comfyui-vlm-gates/actions/workflows/guards.yml"><img alt="Guards" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/comfyui-vlm-gates/guards.yml?branch=main&style=flat-square&label=guards&labelColor=181816&color=1f6f4a" /></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-c24d2c?style=flat-square&labelColor=181816" /></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-c24d2c?style=flat-square&labelColor=181816" /></a>
   <a href="#quick-start"><img alt="Node >=18" src="https://img.shields.io/badge/node-%3E%3D18-1f6f4a?style=flat-square&labelColor=181816" /></a>
   <a href="LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-5c5a54?style=flat-square&labelColor=181816" /></a>
 </p>
@@ -42,7 +42,7 @@
   <a href="#quick-start">Quick Start</a>&nbsp;&middot;&nbsp;<a href="#pipeline">Pipeline</a>&nbsp;&middot;&nbsp;<a href="#telemetry">Telemetry</a>&nbsp;&middot;&nbsp;<a href="#why-bias-calibration-matters">Bias Calibration</a>&nbsp;&middot;&nbsp;<a href="#reference">Reference</a>
 </p>
 
-Multi-VLM consensus gates and quality scoring for AI image pipelines. It runs rendered images through multiple local Vision-Language Models via Ollama with bias-calibrated questions, strict majority voting, and a per-`(model, question)` reliability matrix so broken renders fail before they propagate downstream.
+Multi-VLM consensus gates, quality scoring, and a zero-dependency CLI for AI image pipelines. Runs rendered images through Ollama (`/api/chat`) or OpenAI-compatible (`/v1/chat/completions`) Vision-Language Models with strict JSON Schema outputs, side-by-side reference-image checks, strict majority voting, and a per-`(model, question)` reliability matrix so broken renders fail before they propagate downstream.
 
 <p align="center">
   <picture>
@@ -62,7 +62,7 @@ Multi-VLM consensus gates and quality scoring for AI image pipelines. It runs re
 
 ## Quick Start
 
-Requires Node.js 18+ (running the Vitest 5 test suite uses Node 22+) and a local Ollama server with the VLM models pulled:
+Requires Node.js 18+ (running the Vitest 5 test suite uses Node 22+) and either a local Ollama server or any OpenAI-compatible VLM endpoint (vLLM, LM Studio, llama.cpp, OpenRouter, OpenAI, or Gemini OpenAI-compat):
 
 ```bash
 ollama pull qwen3-vl:32b
@@ -70,13 +70,13 @@ ollama pull qwen3.6:35b           # optional, for multi-model consensus
 ollama pull llama3.2-vision:11b   # optional, fast tie-breaker
 ```
 
-Install the package (note: `0.1.0` is currently in-repo until published to npm):
+Install the package:
 
 ```bash
 npm install comfyui-vlm-gates
 ```
 
-Run an identity gate and pick the highest-scoring passing candidate:
+Run an identity gate with a canonical reference passport and pick the highest-scoring passing candidate:
 
 ```ts
 import {
@@ -85,12 +85,17 @@ import {
   PHOTOREAL_PORTRAIT_RUBRIC,
 } from "comfyui-vlm-gates";
 
-// Verify a render still looks like the intended character
+// Verify a render still looks like the intended character against its reference
 const verdict = await gradeIdentity({
   imagePath: "renders/hero-shot.png",
+  referenceImagePath: "renders/passport.png",
   spec: ORMAK_SPEC,                // your CharacterIdentitySpec schema
   models: ["qwen3-vl:32b", "qwen3.6:35b"],
   reliability: ORC_RELIABILITY,    // optional: exclude biased (model, question) pairs
+  config: {
+    provider: "ollama",            // or "openai" for vLLM / LM Studio / hosted APIs
+    concurrency: 1,                // default 1 for single-GPU VRAM safety
+  },
 });
 if (!verdict.passed) {
   console.error("identity drifted:", verdict.failures);
@@ -100,9 +105,42 @@ if (!verdict.passed) {
 // Among multiple candidates that passed, pick the highest-quality one
 const { winner } = await pickBestByQuality({
   imagePaths: ["candidate-a.png", "candidate-b.png", "candidate-c.png"],
+  referenceImagePath: "renders/passport.png",
   model: "qwen3-vl:32b",
   rubric: PHOTOREAL_PORTRAIT_RUBRIC,  // 10 aspects x 10 points = 100 max
 });
+```
+
+### CLI
+
+Use the zero-dependency `comfyui-vlm-gates` binary in batch ComfyUI scripts or CI (`0` = pass, `1` = fail, `2` = CLI or network error):
+
+```bash
+# Identity gate with reference passport and JSON output
+comfyui-vlm-gates gate \
+  --gate identity \
+  --spec ./ormak.json \
+  --reference ./passport.png \
+  --image ./shot.png \
+  --models qwen3-vl:32b,qwen3.6:35b \
+  --json
+
+# Anatomy gate using a built-in preset (human | orc)
+comfyui-vlm-gates gate --gate anatomy --preset human --image ./shot.png --models qwen3-vl:32b
+
+# Framing gate against an OpenAI-compatible VLM server
+comfyui-vlm-gates gate \
+  --gate framing \
+  --intent "extreme close-up on the eyes" \
+  --image ./shot.png \
+  --models gpt-4o-mini \
+  --provider openai \
+  --base-url https://api.openai.com \
+  --api-key "$VLM_API_KEY"
+
+# Rank candidates by quality and ping model availability
+comfyui-vlm-gates score --images a.png,b.png --reference ./passport.png --model qwen3-vl:32b --json
+comfyui-vlm-gates ping --model qwen3-vl:32b
 ```
 
 <picture>
@@ -138,7 +176,7 @@ Three binary gates plus one tie-breaking quality scorer cover those failure mode
 | `gradeFraming` | "Does the framing match the intent?" Extreme close-up rendered tight, wide rendered wide, back-of-head shows no face. |
 | `scoreImageQuality` | Rank multiple passing candidates across 10 aspects (skin texture, eye detail, lighting, composition, wardrobe, artifacts, color grading, anatomy, identity, masterpiece bar). |
 
-Each gate queries the configured VLMs through Ollama's `/api/generate` endpoint (`format: "json"`, `temperature: 0.05` by default) and applies strict `>50%` majority voting. A reliability matrix filters out known-biased `(model, question)` votes before tallying:
+Each gate queries the configured VLMs through Ollama's `/api/chat` endpoint or an OpenAI-compatible `/v1/chat/completions` endpoint using strict JSON Schema structured outputs (falling back to JSON mode on HTTP 400, `temperature: 0.05` by default) and applies strict `>50%` majority voting. A reliability matrix filters out known-biased `(model, question)` votes before tallying:
 
 ```diff
 # Illustrative vote trace on ORC_ANATOMY (tusk_root_position)
@@ -212,30 +250,37 @@ console.log(verdict.perQuestionVotes);
 
 ### High-level gates
 
-- `gradeIdentity({ imagePath, spec, models, reliability?, contextHint?, config? }) -> Promise<ConsensusVerdict>`
-  Verify an image matches a character's `CharacterIdentitySpec`. Each feature is a yes/no question; the gate fails if any required feature misses strict majority `"yes"` (or any forbidden feature misses `"no"`).
+- `gradeIdentity({ imagePath, referenceImagePath?, spec, models, reliability?, contextHint?, config? }) -> Promise<ConsensusVerdict>`
+  Verify an image matches a character's `CharacterIdentitySpec`. Pass `referenceImagePath` to send `[referenceImagePath, imagePath]` for side-by-side comparison. Each feature is a yes/no question; the gate fails if any required feature misses strict majority `"yes"` (or any forbidden feature misses `"no"`).
 - `gradeAnatomy({ imagePath, spec, models, config? }) -> Promise<ConsensusVerdict>`
   Verify subjects have correct anatomy via open-ended questions and `acceptableAnswers` lists. Built-in specs live under `presets/orc-anatomy.ts` and `presets/human-anatomy.ts`.
-- `gradeFraming({ imagePath, intent, models, config? }) -> Promise<FramingVerdict>`
-  Verify shot composition matches a `FramingIntent` description. Evaluates `shot_type`, `subject_count`, `subject_facing`, `match_intent`, and `match_reason`. Fails if more than half of responding models report `"mismatch"`.
-- `scoreImageQuality({ imagePath, model, rubric?, config? }) -> Promise<QualityScore>`
-  Rate one image on a configurable rubric (default: 10 cinematic photoreal aspects, 100 max). Run this after binary gates have filtered out broken renders; it breaks ties among working candidates rather than catching defects.
-- `pickBestByQuality({ imagePaths, model, rubric?, config? }) -> Promise<{ winner, allScores }>`
-  Score N candidates and return the highest-scoring path. Stable descending sort keeps input order as the deterministic tie-breaker.
+- `gradeFraming({ imagePath, intent, models, reliability?, config? }) -> Promise<FramingVerdict>`
+  Verify shot composition matches a `FramingIntent` description. Evaluates `shot_type`, `subject_count`, `subject_facing`, `match_intent`, and `match_reason`. Applies optional `reliability` filtering to `match_intent` votes and requires a strict majority of reliable voters to report `"matches"`.
+- `scoreImageQuality({ imagePath, referenceImagePath?, model, rubric?, config? }) -> Promise<QualityScore>`
+  Rate one image on a configurable rubric (default: 10 cinematic photoreal aspects, 100 max). Pass `referenceImagePath` so `identity_consistency` is judged against the canonical reference.
+- `pickBestByQuality({ imagePaths, referenceImagePath?, model, rubric?, config? }) -> Promise<{ winner, allScores }>`
+  Score N candidates with bounded concurrency (`config.concurrency`) and return the highest-scoring path. Stable descending sort keeps input order as the deterministic tie-breaker.
 
 ### Low-level exports
 
-- **VLM client (`src/vlm-client.ts`)**: `askVlm`, `pingModel`, `imageToBase64`, `extractFirstJsonObject`
+- **VLM client (`src/vlm-client.ts`)**: `askVlm`, `pingModel`, `imageToBase64`, `detectImageMime`, `extractFirstJsonObject`
+- **Concurrency (`src/concurrency.ts`)**: `runWithConcurrency`
 - **Consensus (`src/consensus.ts`)**: `tallyVotes`, `majorityAnswer`, `majorityIn`, `buildVoteAudit`
-- **Types (`src/types.ts`)**: `VlmAnswer`, `ConsensusVerdict`, `VlmClientConfig`, `ReliabilityMatrix`
+- **Types (`src/types.ts`)**: `VlmProvider`, `VlmAnswer`, `ConsensusVerdict`, `VlmClientConfig`, `ReliabilityMatrix`, `AskVlmParams`
 
 ### `VlmClientConfig` defaults
 
 | Option | Default | Notes |
 |--------|---------|-------|
-| `ollamaHost` | `http://127.0.0.1:11434` | Ollama-compatible base URL |
+| `provider` | `"ollama"` | `"ollama"` (`/api/chat`) or `"openai"` (`/v1/chat/completions`) |
+| `baseUrl` | provider default | Overrides `ollamaHost` (`http://127.0.0.1:11434` for Ollama, `https://api.openai.com` for OpenAI) |
+| `ollamaHost` | `http://127.0.0.1:11434` | Legacy Ollama base URL (kept for v0.1 compatibility) |
+| `apiKey` | `undefined` | Optional Bearer token for OpenAI-compatible or authenticated endpoints |
+| `extraHeaders` | `undefined` | Optional extra HTTP headers merged into requests |
+| `structuredOutput` | `true` | Enforce strict JSON Schema responses with HTTP 400 fallback to JSON mode |
+| `concurrency` | `1` | Positive integer max concurrent VLM requests |
 | `temperature` | `0.05` | Deterministic per-call sampling |
-| `numPredict` | `2048` | Max tokens per response |
+| `numPredict` | `2048` | Max tokens per response (`max_tokens` for OpenAI) |
 | `timeoutMs` | `120000` | Per-call request timeout in ms (2 min) |
 
 </details>

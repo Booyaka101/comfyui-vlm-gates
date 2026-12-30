@@ -1,6 +1,6 @@
 {
   "name": "comfyui-vlm-gates",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Multi-VLM consensus gates and quality scoring for AI image pipelines. Catches bad renders before they ship.",
   "keywords": [
     "comfyui",
@@ -23,10 +23,13 @@
     "url": "https://github.com/Booyaka101/comfyui-vlm-gates/issues"
   },
   "license": "Apache-2.0",
-  "author": "Booyaka101 <cbosch101@gmail.com>",
+  "author": "Christo Bosch <cbosch101@gmail.com>",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "comfyui-vlm-gates": "./dist/cli.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

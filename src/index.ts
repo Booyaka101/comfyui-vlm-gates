@@ -4,16 +4,14 @@
  * Multi-VLM consensus gates and quality scoring for AI image pipelines.
  *
  * Catches bad renders before they ship by running rendered images through
- * multiple Vision-Language Models (Ollama-compatible) and applying
- * configurable rules: identity feature presence, anatomy correctness,
- * framing match, multi-aspect quality scoring.
- *
- * Designed for diffusion pipelines (Flux, SDXL, Wan, etc) where blind output
- * is the default and quality drift compounds across iterations.
+ * multiple Vision-Language Models (Ollama or OpenAI-compatible endpoints) and
+ * applying configurable rules: identity feature presence, anatomy correctness,
+ * framing match, and multi-aspect quality scoring.
  */
 
 // Core types
 export type {
+  VlmProvider,
   VlmAnswer,
   ConsensusVerdict,
   VlmClientConfig,
@@ -21,7 +19,17 @@ export type {
 } from "./types.js";
 
 // VLM client (low-level)
-export { askVlm, pingModel, imageToBase64, extractFirstJsonObject } from "./vlm-client.js";
+export {
+  askVlm,
+  pingModel,
+  imageToBase64,
+  detectImageMime,
+  extractFirstJsonObject,
+} from "./vlm-client.js";
+export type { AskVlmParams } from "./vlm-client.js";
+
+// Concurrency helper
+export { runWithConcurrency } from "./concurrency.js";
 
 // Consensus voting (low-level)
 export { tallyVotes, majorityAnswer, majorityIn, buildVoteAudit } from "./consensus.js";
