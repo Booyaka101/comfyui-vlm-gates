@@ -5,7 +5,7 @@
  * (identity, anatomy, framing), score each one and pick the highest.
  */
 import { runWithConcurrency } from "../concurrency.js";
-import { askVlm, extractFirstJsonObject } from "../vlm-client.js";
+import { askVlm, parseJsonObject } from "../vlm-client.js";
 import type { VlmClientConfig } from "../types.js";
 
 /** Single aspect to rate. */
@@ -99,13 +99,6 @@ function buildQualitySchema(rubric: QualityRubric, maxPerAspect: number): Record
   };
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-/** Score one image against a rubric. Single-VLM call.
- *  Pass `referenceImagePath` to send `[referenceImagePath, imagePath]` so
- *  identity_consistency is judged against the canonical reference. */
 export async function scoreImageQuality(params: {
   imagePath: string;
   referenceImagePath?: string;
@@ -115,6 +108,9 @@ export async function scoreImageQuality(params: {
 }): Promise<QualityScore> {
   const { imagePath, referenceImagePath, model, rubric = PHOTOREAL_PORTRAIT_RUBRIC, config } = params;
   const maxPerAspect = rubric.maxPerAspect ?? 10;
+  if (!Number.isInteger(maxPerAspect) || maxPerAspect < 1) {
+    throw new RangeError(`rubric.maxPerAspect must be a positive integer, got ${String(maxPerAspect)}`);
+  }
   const maxTotal = rubric.aspects.length * maxPerAspect;
   const imagePaths = referenceImagePath ? [referenceImagePath, imagePath] : [imagePath];
 
@@ -127,24 +123,19 @@ export async function scoreImageQuality(params: {
     config,
   });
 
-  let parsed: unknown = null;
-  try {
-    parsed = JSON.parse(a.raw);
-  } catch {
-    parsed = extractFirstJsonObject(a.raw);
-  }
-
-  if (!isPlainObject(parsed) || !isPlainObject(parsed.scores)) {
+  const parsed = parseJsonObject(a.raw);
+  const rawScores = parsed?.scores;
+  if (!rawScores || typeof rawScores !== "object" || Array.isArray(rawScores)) {
     throw new Error(
       `scoreImageQuality (${model}) returned output without a valid "scores" object: ${a.raw.slice(0, 300)}`,
     );
   }
 
-  const rawScores = parsed.scores;
+  const scoreMap = rawScores as Record<string, unknown>;
   const scores: Record<string, number> = {};
   let total = 0;
   for (const aspect of rubric.aspects) {
-    const v = rawScores[aspect.key];
+    const v = scoreMap[aspect.key];
     const n = typeof v === "number" ? v : Number(v);
     const clamped = Number.isFinite(n) ? Math.max(0, Math.min(maxPerAspect, Math.round(n))) : 0;
     scores[aspect.key] = clamped;
@@ -155,7 +146,7 @@ export async function scoreImageQuality(params: {
     total,
     maxTotal,
     scores,
-    notes: typeof parsed.notes === "string" ? parsed.notes : "",
+    notes: typeof parsed?.notes === "string" ? parsed.notes : "",
     raw: a.raw,
   };
 }

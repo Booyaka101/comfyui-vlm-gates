@@ -86,6 +86,37 @@ describe("gradeIdentity", () => {
       PNG_BYTES.toString("base64"),
     ]);
   });
+
+  it("tolerates partial model failures and respects concurrency bounds across models", async () => {
+    let active = 0;
+    let peak = 0;
+    const srv = await mountServer(async (req, res) => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise(r => setTimeout(r, 30));
+      active--;
+
+      const body = req.bodyJson as { model: string };
+      if (body.model === "flaky") {
+        sendJson(res, 500, { error: "oom" });
+        return;
+      }
+      sendJson(res, 200, {
+        message: { content: JSON.stringify({ answers: { braid: "yes", blue_eyes: "no" } }) },
+      });
+    });
+
+    const verdict = await gradeIdentity({
+      imagePath: fixtures.pngPath,
+      spec,
+      models: ["m1", "flaky", "m2"],
+      config: { baseUrl: srv.baseUrl, concurrency: 2 },
+    });
+
+    expect(peak).toBe(2);
+    expect(verdict.passed).toBe(true);
+    expect(verdict.perModel.map(m => m.model)).toEqual(["m1", "m2"]);
+  });
 });
 
 describe("gradeAnatomy", () => {

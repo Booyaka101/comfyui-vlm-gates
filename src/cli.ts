@@ -98,6 +98,15 @@ interface ParsedArgs {
   bools: Set<string>;
 }
 
+function isKnownFlagToken(token: string): boolean {
+  if (token === "-h" || token === "-v") return true;
+  if (!token.startsWith("--")) return false;
+  const body = token.slice(2);
+  const eq = body.indexOf("=");
+  const name = eq === -1 ? body : body.slice(0, eq);
+  return BOOLEAN_FLAGS.has(name) || VALUE_FLAGS.has(name);
+}
+
 function parseCliArgs(argv: string[]): ParsedArgs {
   const flags: Record<string, string> = {};
   const bools = new Set<string>();
@@ -142,7 +151,7 @@ function parseCliArgs(argv: string[]): ParsedArgs {
       value = body.slice(eq + 1);
     } else {
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith("-")) {
+      if (next === undefined || isKnownFlagToken(next)) {
         throw new CliUsageError(`Missing value for --${name}`);
       }
       value = next;
@@ -248,14 +257,19 @@ async function handleGate(
   const reliability = flags.reliability
     ? await readJsonFile<ReliabilityMatrix>(flags.reliability, "--reliability")
     : undefined;
+  if (reliability !== undefined && (typeof reliability !== "object" || reliability === null || Array.isArray(reliability))) {
+    throw new CliUsageError(`Reliability file (${flags.reliability}) must be a JSON object`);
+  }
 
   if (gate === "identity") {
+    if (flags.preset) throw new CliUsageError("--preset is only supported for the anatomy gate");
+    if (flags.intent) throw new CliUsageError("--intent is only supported for the framing gate");
     const specPath = requireFlag(flags, "spec");
     const rawSpec = await readJsonFile<
       CharacterIdentitySpec & { reliability?: ReliabilityMatrix }
     >(specPath, "--spec");
-    if (!rawSpec || !Array.isArray(rawSpec.features)) {
-      throw new CliUsageError(`Identity spec (${specPath}) must include a "features" array`);
+    if (!rawSpec || !Array.isArray(rawSpec.features) || rawSpec.features.length === 0) {
+      throw new CliUsageError(`Identity spec (${specPath}) must include a non-empty "features" array`);
     }
     const verdict = await gradeIdentity({
       imagePath,
@@ -271,6 +285,8 @@ async function handleGate(
   }
 
   if (gate === "anatomy") {
+    if (flags.reference) throw new CliUsageError("--reference is not supported for the anatomy gate");
+    if (flags.intent) throw new CliUsageError("--intent is only supported for the framing gate");
     if (flags.preset && flags.spec) {
       throw new CliUsageError("Specify either --preset or --spec for anatomy gate, not both");
     }
@@ -281,8 +297,8 @@ async function handleGate(
       else throw new CliUsageError(`Unknown --preset "${flags.preset}" (expected "human" or "orc")`);
     } else if (flags.spec) {
       const loaded = await readJsonFile<AnatomySpec>(flags.spec, "--spec");
-      if (!loaded || !Array.isArray(loaded.questions)) {
-        throw new CliUsageError(`Anatomy spec (${flags.spec}) must include a "questions" array`);
+      if (!loaded || !Array.isArray(loaded.questions) || loaded.questions.length === 0) {
+        throw new CliUsageError(`Anatomy spec (${flags.spec}) must include a non-empty "questions" array`);
       }
       spec = { ...loaded };
     } else {
@@ -296,6 +312,8 @@ async function handleGate(
   }
 
   if (gate === "framing") {
+    if (flags.reference) throw new CliUsageError("--reference is not supported for the framing gate");
+    if (flags.preset) throw new CliUsageError("--preset is only supported for the anatomy gate");
     let intent: FramingIntent;
     if (flags.spec && flags.intent) {
       throw new CliUsageError("Specify either --spec or --intent for framing gate, not both");
@@ -333,6 +351,9 @@ async function handleScore(
   const rubric = flags.rubric
     ? await readJsonFile<QualityRubric>(flags.rubric, "--rubric")
     : undefined;
+  if (rubric !== undefined && (!Array.isArray(rubric.aspects) || rubric.aspects.length === 0)) {
+    throw new CliUsageError(`Rubric file (${flags.rubric}) must include a non-empty "aspects" array`);
+  }
 
   const result = await pickBestByQuality({
     imagePaths,

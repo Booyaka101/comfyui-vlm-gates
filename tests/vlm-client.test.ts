@@ -257,6 +257,42 @@ describe("askVlm (OpenAI /v1/chat/completions)", () => {
     );
     expect(firstParts[1].image_url?.url).toMatch(/^data:image\/png;base64,/);
   });
+
+  it("handles Gemini /v1beta/openai baseUrl, extraHeaders auth override, and non-JSON 200 bodies", async () => {
+    const srv = await mountServer((req, res) => {
+      if (req.url === "/v1beta/openai/chat/completions") {
+        expect(req.headers.authorization).toBe("Custom override");
+        sendJson(res, 200, { choices: [{ message: { content: '{"answers":{"a":"ok"}}' } }] });
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("<html>bad gateway</html>");
+    });
+
+    const ok = await askVlm({
+      model: "gemini-2.5-flash",
+      imagePath: fixtures.pngPath,
+      prompt: "p",
+      system: "s",
+      config: {
+        provider: "openai",
+        baseUrl: `${srv.baseUrl}/v1beta/openai`,
+        apiKey: "ignored-key",
+        extraHeaders: { Authorization: "Custom override" },
+      },
+    });
+    expect(ok.answers).toEqual({ a: "ok" });
+
+    await expect(
+      askVlm({
+        model: "broken-proxy",
+        imagePath: fixtures.pngPath,
+        prompt: "p",
+        system: "s",
+        config: { provider: "openai", baseUrl: srv.baseUrl },
+      }),
+    ).rejects.toThrow(/non-JSON HTTP response/);
+  });
 });
 
 describe("pingModel", () => {

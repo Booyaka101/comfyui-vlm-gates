@@ -120,21 +120,28 @@ function resolveBaseUrl(config: VlmClientConfig, provider: VlmProvider): string 
 }
 
 function resolveOpenAiPath(baseUrl: string, suffix: "/chat/completions" | "/models"): string {
-  return baseUrl.endsWith("/v1") ? `${baseUrl}${suffix}` : `${baseUrl}/v1${suffix}`;
+  if (/\/(v1|openai)$/.test(baseUrl)) {
+    return `${baseUrl}${suffix}`;
+  }
+  return `${baseUrl}/v1${suffix}`;
+}
+
+function hasHeaderCaseInsensitive(headers: Record<string, string>, target: string): boolean {
+  const lower = target.toLowerCase();
+  return Object.keys(headers).some(k => k.toLowerCase() === lower);
 }
 
 function buildHeaders(config: VlmClientConfig, includeJsonContentType: boolean): Record<string, string> {
+  const extra = config.extraHeaders ?? {};
   const headers: Record<string, string> = {};
-  if (includeJsonContentType) {
+  if (includeJsonContentType && !hasHeaderCaseInsensitive(extra, "content-type")) {
     headers["content-type"] = "application/json";
   }
-  if (config.apiKey) {
+  if (config.apiKey && !hasHeaderCaseInsensitive(extra, "authorization")) {
     headers["authorization"] = `Bearer ${config.apiKey}`;
   }
-  if (config.extraHeaders) {
-    for (const [k, v] of Object.entries(config.extraHeaders)) {
-      headers[k] = v;
-    }
+  for (const [k, v] of Object.entries(extra)) {
+    headers[k] = v;
   }
   return headers;
 }
@@ -276,7 +283,12 @@ async function postJsonWithSchemaFallback(params: {
     throw new Error(`${provider} ${model} returned ${r.status}: ${errBody.slice(0, 300)}`);
   }
 
-  return r.json();
+  const text = await r.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${provider} ${model} returned non-JSON HTTP response: ${text.slice(0, 300)}`);
+  }
 }
 
 function extractRawContent(provider: VlmProvider, data: unknown): string {
@@ -304,6 +316,17 @@ function extractRawContent(provider: VlmProvider, data: unknown): string {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Parse a JSON object from raw text, falling back to extractFirstJsonObject. */
+export function parseJsonObject(text: string): Record<string, unknown> | null {
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = extractFirstJsonObject(text);
+  }
+  return isPlainObject(parsed) ? parsed : null;
 }
 
 /** Send a structured-JSON query with one or more images to a VLM model.
@@ -401,13 +424,8 @@ export async function askVlm(params: AskVlmParams): Promise<VlmAnswer> {
   const raw = extractRawContent(provider, data);
   if (!raw) throw new Error(`${provider} ${model} returned empty response`);
 
-  let parsed: unknown = null;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    parsed = extractFirstJsonObject(raw);
-  }
-  if (!isPlainObject(parsed)) {
+  const parsed = parseJsonObject(raw);
+  if (!parsed) {
     throw new Error(`${provider} ${model} returned unparseable output: ${raw.slice(0, 300)}`);
   }
 

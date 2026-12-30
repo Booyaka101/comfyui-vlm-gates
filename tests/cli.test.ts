@@ -280,8 +280,11 @@ describe("CLI (runCli)", () => {
       ["gate", "--gate", "identity"],
       ["gate", "--gate", "bogus", "--image", fixtures.pngPath, "--models", "m1"],
       ["gate", "--gate", "anatomy", "--preset", "human", "--spec", "x.json", "--image", fixtures.pngPath, "--models", "m1"],
+      ["gate", "--gate", "anatomy", "--preset", "human", "--reference", fixtures.refPngPath, "--image", fixtures.pngPath, "--models", "m1"],
+      ["gate", "--gate", "framing", "--intent", "wide", "--reference", fixtures.refPngPath, "--image", fixtures.pngPath, "--models", "m1"],
       ["ping", "--model", "m1", "--provider", "bad"],
       ["ping", "--model", "m1", "--concurrency", "0"],
+      ["ping", "--model", "m1", "--concurrency", "-1"],
       ["ping", "--bogus-flag", "1"],
     ];
 
@@ -290,6 +293,10 @@ describe("CLI (runCli)", () => {
       const code = await runCli(argv, cap.io);
       expect(code).toBe(2);
     }
+
+    const negCap = captureIo();
+    expect(await runCli(["ping", "--model", "m1", "--concurrency", "-1"], negCap.io)).toBe(2);
+    expect(negCap.err.join("\n")).toContain("positive integer");
 
     const netSrv = await mountServer((_req, res) => {
       sendJson(res, 500, { error: "boom" });
