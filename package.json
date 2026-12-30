@@ -66,8 +66,8 @@
   },
   "overrides": {
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.13"
+      "minimatch": "11.0.28"
     },
-    "@isaacs/nonrecursive-glob-match": "1.1.0"
+    "@isaacs/nonrecursive-glob-match": "1.1.13"
   }
 }
