@@ -5,6 +5,25 @@ All notable changes to this project will be documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2027-01-01
+
+### Added
+- `VlmClientConfig.tokenLimitParam` (`"auto" | "max_tokens" | "max_completion_tokens"`, default `"auto"`) and `TokenLimitParam` type export. Under `provider: "openai"`, `"auto"` detects GPT-5 and o-series reasoning models (`o1`, `o3`, `o4`, `gpt-5*`), sends `max_completion_tokens`, and omits `temperature` unless explicitly provided.
+- `VlmClientConfig.temperature` now accepts `null` to omit temperature on either provider, while preserving explicit `temperature: 0`.
+- Optional `referenceImagePath` and top-level `reliability` (overriding `spec.reliability`) on `gradeAnatomy`, and optional `referenceImagePath` on `gradeFraming`.
+- Optional `modelErrors?: string[]` on `ConsensusVerdict` and `FramingVerdict` (plus partial-error reporting in CLI text and JSON output) when some models fail while at least one succeeds.
+- CLI `--reference` support on `gate --gate anatomy` and `gate --gate framing`, `--spec` and `--rubric` item field validation, empty optional path flag rejection, and per-subcommand flag rejection with exit code 2.
+- `npm run lint` step in `.github/workflows/ci.yml`.
+
+### Fixed
+- Restricted HTTP 400 fallback retries in `askVlm` to errors mentioning `response_format`, `json_schema`, `schema`, or `format`, preserving original errors for unrelated 400 responses.
+- Fixed `resolveOpenAiPath` so trailing `/v\d+(?:alpha|beta\d*)?` and `/openai` segments (such as `/v1beta`, `/v2`, `/v1beta/openai`) are not suffixed with `/v1`.
+- Rejected missing, `null`, boolean, empty-string, and non-finite aspect scores in `scoreImageQuality` with a descriptive error naming the invalid keys instead of silently coercing them to `0`.
+- Replaced dead `""` entries in `ORC_ANATOMY` (`tusk_tip_direction`, `tusk_thickness`) with `"no_tusks_visible"` in both prompts and `acceptableAnswers`.
+- Trimmed all extracted observation fields in `gradeFraming` so whitespace-padded `" mismatch "` populates `reliableMismatches`.
+- Fixed `__dirname` in `examples/retry-with-rejects.ts` for ESM using `fileURLToPath(import.meta.url)`.
+- Updated copyright notice in `LICENSE` and `README.md` to `Christo Bosch`.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

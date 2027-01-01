@@ -33,7 +33,7 @@
 <p align="center">
   <a href="https://github.com/Booyaka101/comfyui-vlm-gates/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/comfyui-vlm-gates/ci.yml?branch=main&style=flat-square&label=ci&labelColor=181816&color=1f6f4a" /></a>
   <a href="https://github.com/Booyaka101/comfyui-vlm-gates/actions/workflows/guards.yml"><img alt="Guards" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/comfyui-vlm-gates/guards.yml?branch=main&style=flat-square&label=guards&labelColor=181816&color=1f6f4a" /></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-c24d2c?style=flat-square&labelColor=181816" /></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.0" src="https://img.shields.io/badge/version-0.3.0-c24d2c?style=flat-square&labelColor=181816" /></a>
   <a href="#quick-start"><img alt="Node >=18" src="https://img.shields.io/badge/node-%3E%3D18-1f6f4a?style=flat-square&labelColor=181816" /></a>
   <a href="LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-5c5a54?style=flat-square&labelColor=181816" /></a>
 </p>
@@ -252,10 +252,10 @@ console.log(verdict.perQuestionVotes);
 
 - `gradeIdentity({ imagePath, referenceImagePath?, spec, models, reliability?, contextHint?, config? }) -> Promise<ConsensusVerdict>`
   Verify an image matches a character's `CharacterIdentitySpec`. Pass `referenceImagePath` to send `[referenceImagePath, imagePath]` for side-by-side comparison. Each feature is a yes/no question; the gate fails if any required feature misses strict majority `"yes"` (or any forbidden feature misses `"no"`).
-- `gradeAnatomy({ imagePath, spec, models, config? }) -> Promise<ConsensusVerdict>`
-  Verify subjects have correct anatomy via open-ended questions and `acceptableAnswers` lists. Built-in specs live under `presets/orc-anatomy.ts` and `presets/human-anatomy.ts`.
-- `gradeFraming({ imagePath, intent, models, reliability?, config? }) -> Promise<FramingVerdict>`
-  Verify shot composition matches a `FramingIntent` description. Evaluates `shot_type`, `subject_count`, `subject_facing`, `match_intent`, and `match_reason`. Applies optional `reliability` filtering to `match_intent` votes and requires a strict majority of reliable voters to report `"matches"`.
+- `gradeAnatomy({ imagePath, referenceImagePath?, spec, models, reliability?, config? }) -> Promise<ConsensusVerdict>`
+  Verify subjects have correct anatomy via open-ended questions and `acceptableAnswers` lists. Pass `referenceImagePath` for side-by-side comparison and top-level `reliability` to override `spec.reliability`. Built-in specs live under `presets/orc-anatomy.ts` and `presets/human-anatomy.ts`.
+- `gradeFraming({ imagePath, referenceImagePath?, intent, models, reliability?, config? }) -> Promise<FramingVerdict>`
+  Verify shot composition matches a `FramingIntent` description. Pass `referenceImagePath` for side-by-side comparison. Evaluates `shot_type`, `subject_count`, `subject_facing`, `match_intent`, and `match_reason`. Applies optional `reliability` filtering to `match_intent` votes and requires a strict majority of reliable voters to report `"matches"`.
 - `scoreImageQuality({ imagePath, referenceImagePath?, model, rubric?, config? }) -> Promise<QualityScore>`
   Rate one image on a configurable rubric (default: 10 cinematic photoreal aspects, 100 max). Pass `referenceImagePath` so `identity_consistency` is judged against the canonical reference.
 - `pickBestByQuality({ imagePaths, referenceImagePath?, model, rubric?, config? }) -> Promise<{ winner, allScores }>`
@@ -266,7 +266,7 @@ console.log(verdict.perQuestionVotes);
 - **VLM client (`src/vlm-client.ts`)**: `askVlm`, `pingModel`, `imageToBase64`, `detectImageMime`, `extractFirstJsonObject`
 - **Concurrency (`src/concurrency.ts`)**: `runWithConcurrency`
 - **Consensus (`src/consensus.ts`)**: `tallyVotes`, `majorityAnswer`, `majorityIn`, `buildVoteAudit`
-- **Types (`src/types.ts`)**: `VlmProvider`, `VlmAnswer`, `ConsensusVerdict`, `VlmClientConfig`, `ReliabilityMatrix`, `AskVlmParams`
+- **Types (`src/types.ts`)**: `VlmProvider`, `TokenLimitParam`, `VlmAnswer`, `ConsensusVerdict`, `VlmClientConfig`, `ReliabilityMatrix`, `AskVlmParams`
 
 ### `VlmClientConfig` defaults
 
@@ -277,10 +277,11 @@ console.log(verdict.perQuestionVotes);
 | `ollamaHost` | `http://127.0.0.1:11434` | Legacy Ollama base URL (kept for v0.1 compatibility) |
 | `apiKey` | `undefined` | Optional Bearer token for OpenAI-compatible or authenticated endpoints |
 | `extraHeaders` | `undefined` | Optional extra HTTP headers merged into requests |
-| `structuredOutput` | `true` | Enforce strict JSON Schema responses with HTTP 400 fallback to JSON mode |
+| `structuredOutput` | `true` | Enforce strict JSON Schema responses with schema-only HTTP 400 fallback to JSON mode |
 | `concurrency` | `1` | Positive integer max concurrent VLM requests |
-| `temperature` | `0.05` | Deterministic per-call sampling |
-| `numPredict` | `2048` | Max tokens per response (`max_tokens` for OpenAI) |
+| `temperature` | `0.05` | Deterministic sampling; set `null` to omit (omitted by default on OpenAI GPT-5/o-series models) |
+| `tokenLimitParam` | `"auto"` | OpenAI token-limit field (`"auto"`, `"max_tokens"`, or `"max_completion_tokens"`); `"auto"` uses `max_completion_tokens` for GPT-5/o-series models |
+| `numPredict` | `2048` | Max tokens per response (`max_tokens` or `max_completion_tokens` for OpenAI) |
 | `timeoutMs` | `120000` | Per-call request timeout in ms (2 min) |
 
 </details>
@@ -355,6 +356,6 @@ Extracted from production use in an AI video pipeline. Each slug below represent
 
 ### License
 
-Apache-2.0. Copyright 2026 Booyaka101. See [`LICENSE`](LICENSE).
+Apache-2.0. Copyright 2026-2027 Christo Bosch. See [`LICENSE`](LICENSE).
 
 </details>
