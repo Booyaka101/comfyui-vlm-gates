@@ -5,7 +5,13 @@
  * (shot type, subject count, subject facing) and compares against intent.
  */
 import { tallyVotes, majorityIn } from "../consensus.js";
-import { buildAnswersSchema, formatVoteCounts, queryModels } from "./shared.js";
+import {
+  buildAnswersSchema,
+  formatReferenceLead,
+  formatVoteCounts,
+  queryModels,
+  resolveImagePaths,
+} from "./shared.js";
 import type { ReliabilityMatrix, VlmAnswer, VlmClientConfig } from "../types.js";
 
 /** Stated intent for a shot: what the render SHOULD show. */
@@ -30,6 +36,8 @@ export interface FramingVerdict {
   passed: boolean;
   failures: string[];
   observations: FramingObservation[];
+  /** Non-fatal errors from models that failed while at least one model succeeded. */
+  modelErrors?: string[];
 }
 
 const FRAMING_SYSTEM = `You are a precise cinematographer evaluating image composition. Describe what you literally see: shot distance, subject count, subject facing direction. Then judge whether the observation matches the stated intent. Output ONLY JSON.`;
@@ -42,8 +50,11 @@ const FRAMING_SCHEMA = buildAnswersSchema({
   match_reason: { type: "string" },
 });
 
-function buildFramingPrompt(intent: string): string {
-  return `Examine the image and describe its composition objectively.
+function buildFramingPrompt(intent: string, hasReference: boolean): string {
+  const lead = hasReference
+    ? formatReferenceLead("Examine Image 2 and describe its composition objectively, comparing against Image 1 where relevant.")
+    : "Examine the image and describe its composition objectively.";
+  return `${lead}
 
 INTENT (what the renderer was asked to produce): "${intent}"
 
@@ -69,32 +80,35 @@ Respond with ONLY this JSON:
 function answerToObservation(a: VlmAnswer): FramingObservation {
   return {
     model: a.model,
-    shot_type:      String(a.answers.shot_type ?? "").toLowerCase(),
-    subject_count:  String(a.answers.subject_count ?? ""),
-    subject_facing: String(a.answers.subject_facing ?? "").toLowerCase(),
-    match_intent:   String(a.answers.match_intent ?? "").toLowerCase(),
-    match_reason:   String(a.answers.match_reason ?? ""),
+    shot_type:      String(a.answers.shot_type ?? "").trim().toLowerCase(),
+    subject_count:  String(a.answers.subject_count ?? "").trim(),
+    subject_facing: String(a.answers.subject_facing ?? "").trim().toLowerCase(),
+    match_intent:   String(a.answers.match_intent ?? "").trim().toLowerCase(),
+    match_reason:   String(a.answers.match_reason ?? "").trim(),
     raw:            a.raw,
   };
 }
 
 /** Run the framing gate against one image using one or more VLMs.
  *  Applies optional reliability filtering to `match_intent` votes and requires
- *  a strict majority of reliable voters to report `"matches"`. */
+ *  a strict majority of reliable voters to report `"matches"`. Pass
+ *  `referenceImagePath` to send `[referenceImagePath, imagePath]` for side-by-side comparison. */
 export async function gradeFraming(params: {
   imagePath: string;
+  referenceImagePath?: string;
   intent: FramingIntent;
   models: string[];
   reliability?: ReliabilityMatrix;
   config?: VlmClientConfig;
 }): Promise<FramingVerdict> {
-  const { imagePath, intent, models, reliability, config } = params;
+  const { imagePath, referenceImagePath, intent, models, reliability, config } = params;
+  const imagePaths = resolveImagePaths(imagePath, referenceImagePath);
 
-  const answers = await queryModels({
+  const { answers, errors } = await queryModels({
     gateName: "gradeFraming",
     models,
-    imagePaths: [imagePath],
-    prompt: buildFramingPrompt(intent.description),
+    imagePaths,
+    prompt: buildFramingPrompt(intent.description, Boolean(referenceImagePath)),
     system: FRAMING_SYSTEM,
     responseSchema: FRAMING_SCHEMA,
     config,
@@ -125,5 +139,6 @@ export async function gradeFraming(params: {
     passed: failures.length === 0,
     failures,
     observations,
+    ...(errors.length > 0 ? { modelErrors: errors } : {}),
   };
 }

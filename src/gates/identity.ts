@@ -6,8 +6,13 @@
  * Each feature is a yes/no question; failures list missing-required or
  * present-forbidden features.
  */
-import { tallyVotes, majorityIn, buildVoteAudit } from "../consensus.js";
-import { buildAnswersSchema, formatVoteCounts, queryModels } from "./shared.js";
+import { majorityIn } from "../consensus.js";
+import {
+  buildAnswersSchema,
+  formatReferenceLead,
+  formatVoteCounts,
+  runConsensusGate,
+} from "./shared.js";
 import type { ConsensusVerdict, VlmClientConfig, ReliabilityMatrix } from "../types.js";
 
 /** Feature definition for an identity gate.
@@ -38,7 +43,7 @@ function buildIdentityPrompt(
     .join("\n");
   const hintSuffix = contextHint ? ` ${contextHint}` : "";
   const lead = hasReference
-    ? `Two images are provided: Image 1 is the canonical reference, and Image 2 is the candidate render. Judge Image 2 against Image 1 and the feature list below.${hintSuffix}`
+    ? formatReferenceLead(`Judge Image 2 against Image 1 and the feature list below.${hintSuffix}`)
     : `Examine the image.${hintSuffix}`;
   return `${lead}
 
@@ -76,38 +81,26 @@ export async function gradeIdentity(params: {
   config?: VlmClientConfig;
 }): Promise<ConsensusVerdict> {
   const { imagePath, referenceImagePath, spec, contextHint = "", models, reliability, config } = params;
-  const imagePaths = referenceImagePath ? [referenceImagePath, imagePath] : [imagePath];
 
-  const answers = await queryModels({
+  return runConsensusGate({
     gateName: "gradeIdentity",
     models,
-    imagePaths,
+    imagePath,
+    referenceImagePath,
     prompt: buildIdentityPrompt(spec, contextHint, Boolean(referenceImagePath)),
     system: IDENTITY_SYSTEM,
     responseSchema: buildIdentitySchema(spec),
+    questions: spec.features.map(f => {
+      const wantedAnswer = f.required ? "yes" : "no";
+      return {
+        key: f.key,
+        evaluate: votes =>
+          majorityIn(votes, [wantedAnswer])
+            ? null
+            : `${f.key}: expected ${wantedAnswer} (${f.question}); got [${formatVoteCounts(votes)}]`,
+      };
+    }),
+    reliability,
     config,
   });
-
-  const failures: string[] = [];
-  const featureKeys = spec.features.map(f => f.key);
-  const audit = buildVoteAudit(featureKeys, answers);
-
-  for (const f of spec.features) {
-    const votes = tallyVotes(f.key, answers, reliability);
-    if (votes.size === 0) {
-      failures.push(`${f.key}: no votes (no reliable VLMs answered)`);
-      continue;
-    }
-    const wantedAnswer = f.required ? "yes" : "no";
-    if (!majorityIn(votes, [wantedAnswer])) {
-      failures.push(`${f.key}: expected ${wantedAnswer} (${f.question}); got [${formatVoteCounts(votes)}]`);
-    }
-  }
-
-  return {
-    passed: failures.length === 0,
-    failures,
-    perQuestionVotes: audit,
-    perModel: answers,
-  };
 }

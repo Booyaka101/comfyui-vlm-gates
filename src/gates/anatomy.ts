@@ -4,8 +4,13 @@
  * Pass an `AnatomySpec` with open-ended questions and validation rules; the
  * gate runs them through multi-VLM consensus and reports specific failures.
  */
-import { tallyVotes, majorityIn, buildVoteAudit } from "../consensus.js";
-import { buildAnswersSchema, formatVoteCounts, queryModels } from "./shared.js";
+import { majorityIn } from "../consensus.js";
+import {
+  buildAnswersSchema,
+  formatReferenceLead,
+  formatVoteCounts,
+  runConsensusGate,
+} from "./shared.js";
 import type { ConsensusVerdict, VlmClientConfig, ReliabilityMatrix } from "../types.js";
 
 /** A single anatomy question. The VLM gives an open-ended answer.
@@ -32,10 +37,13 @@ export interface AnatomySpec {
 
 const ANATOMY_SYSTEM = `You are a precise visual observer. Describe exactly what you see in the image. Do not infer correctness or intent; just answer the literal question concretely. Output ONLY JSON.`;
 
-function buildAnatomyPrompt(spec: AnatomySpec): string {
+function buildAnatomyPrompt(spec: AnatomySpec, hasReference: boolean): string {
   const items = spec.questions.map((q, i) => `${i + 1}. ${q.key}: ${q.question}`).join("\n");
   const fields = spec.questions.map(q => `    "${q.key}": "<value>"`).join(",\n");
-  return `Examine the visible features of the subject in the image. Answer each question by describing what you literally observe.
+  const lead = hasReference
+    ? formatReferenceLead("Examine the visible features of the subject in Image 2, using Image 1 as the canonical reference. Answer each question by describing what you literally observe in Image 2.")
+    : "Examine the visible features of the subject in the image. Answer each question by describing what you literally observe.";
+  return `${lead}
 
 Questions:
 ${items}
@@ -57,47 +65,36 @@ function buildAnatomySchema(spec: AnatomySpec): Record<string, unknown> {
 }
 
 /** Run the anatomy gate against one image using one or more VLMs.
- *  Multi-VLM consensus with reliability filtering. */
+ *  Multi-VLM consensus with reliability filtering (top-level `reliability`
+ *  overrides `spec.reliability` when provided). Pass `referenceImagePath` to
+ *  send `[referenceImagePath, imagePath]` for side-by-side comparison. */
 export async function gradeAnatomy(params: {
   imagePath: string;
+  referenceImagePath?: string;
   spec: AnatomySpec;
   models: string[];
+  reliability?: ReliabilityMatrix;
   config?: VlmClientConfig;
 }): Promise<ConsensusVerdict> {
-  const { imagePath, spec, models, config } = params;
+  const { imagePath, referenceImagePath, spec, models, reliability, config } = params;
 
-  const answers = await queryModels({
+  return runConsensusGate({
     gateName: "gradeAnatomy",
     models,
-    imagePaths: [imagePath],
-    prompt: buildAnatomyPrompt(spec),
+    imagePath,
+    referenceImagePath,
+    prompt: buildAnatomyPrompt(spec, Boolean(referenceImagePath)),
     system: ANATOMY_SYSTEM,
     responseSchema: buildAnatomySchema(spec),
+    questions: spec.questions.map(q => ({
+      key: q.key,
+      evaluate: votes => {
+        if (majorityIn(votes, q.acceptableAnswers)) return null;
+        const msg = q.failMessage ?? q.question;
+        return `${q.key}: ${msg} | got [${formatVoteCounts(votes)}], expected one of [${q.acceptableAnswers.join(", ")}]`;
+      },
+    })),
+    reliability: reliability ?? spec.reliability,
     config,
   });
-
-  const failures: string[] = [];
-  const questionKeys = spec.questions.map(q => q.key);
-  const audit = buildVoteAudit(questionKeys, answers);
-
-  for (const q of spec.questions) {
-    const votes = tallyVotes(q.key, answers, spec.reliability);
-    if (votes.size === 0) {
-      failures.push(`${q.key}: no votes (no reliable VLMs answered)`);
-      continue;
-    }
-    if (!majorityIn(votes, q.acceptableAnswers)) {
-      const msg = q.failMessage ?? q.question;
-      failures.push(
-        `${q.key}: ${msg} | got [${formatVoteCounts(votes)}], expected one of [${q.acceptableAnswers.join(", ")}]`,
-      );
-    }
-  }
-
-  return {
-    passed: failures.length === 0,
-    failures,
-    perQuestionVotes: audit,
-    perModel: answers,
-  };
 }

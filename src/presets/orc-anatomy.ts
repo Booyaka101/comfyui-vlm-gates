@@ -22,14 +22,14 @@ export const ORC_ANATOMY: AnatomySpec = {
     },
     {
       key: "tusk_tip_direction",
-      question: `Do the visible tusk tips point UP (toward the nose/eyes), DOWN (toward the chin), or HORIZONTAL (toward the cheeks)? Use one of: "up", "down", "horizontal".`,
-      acceptableAnswers: ["up", "horizontal", ""],
+      question: `Do the visible tusk tips point UP (toward the nose/eyes), DOWN (toward the chin), or HORIZONTAL (toward the cheeks)? Use one of: "up", "down", "horizontal", "no_tusks_visible".`,
+      acceptableAnswers: ["up", "horizontal", "no_tusks_visible"],
       failMessage: "tusk tips should point upward, not down (vampire-fang style)",
     },
     {
       key: "tusk_thickness",
-      question: `Are the visible tusks thick like wild boar tusks, thin like vampire fangs, or medium-sized? Use one of: "thick_boar_style", "thin_fang_style", "medium".`,
-      acceptableAnswers: ["thick_boar_style", "medium", ""],
+      question: `Are the visible tusks thick like wild boar tusks, thin like vampire fangs, or medium-sized? Use one of: "thick_boar_style", "thin_fang_style", "medium", "no_tusks_visible".`,
+      acceptableAnswers: ["thick_boar_style", "medium", "no_tusks_visible"],
       failMessage: "tusks should be thick boar-style or medium, not thin vampire fangs",
     },
     {

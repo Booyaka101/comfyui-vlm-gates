@@ -5,6 +5,9 @@
 /** Supported VLM backend providers. */
 export type VlmProvider = "ollama" | "openai";
 
+/** Token limit parameter mode for OpenAI-compatible Chat Completions requests. */
+export type TokenLimitParam = "auto" | "max_tokens" | "max_completion_tokens";
+
 /** Result of a single VLM model's response to a structured query. */
 export interface VlmAnswer {
   model: string;
@@ -19,6 +22,8 @@ export interface ConsensusVerdict {
   /** For each question id, a map of model -> answer it gave. */
   perQuestionVotes: Record<string, Record<string, string>>;
   perModel: VlmAnswer[];
+  /** Non-fatal errors from models that failed while at least one model succeeded. */
+  modelErrors?: string[];
 }
 
 /** Configuration for the VLM client. Defaults to local Ollama. */
@@ -37,8 +42,10 @@ export interface VlmClientConfig {
   structuredOutput?: boolean;
   /** Max concurrent VLM requests for multi-model/batch calls. Positive integer, default: 1. */
   concurrency?: number;
-  /** Per-call temperature. Default: 0.05 (deterministic). */
-  temperature?: number;
+  /** Per-call temperature. Set to null to omit; omitted by default on OpenAI GPT-5/o-series reasoning models. Default: 0.05 otherwise. */
+  temperature?: number | null;
+  /** Token limit field for OpenAI-compatible requests. "auto" selects max_completion_tokens for GPT-5/o-series models. Default: "auto". */
+  tokenLimitParam?: TokenLimitParam;
   /** Max tokens per response. Default: 2048. */
   numPredict?: number;
   /** Per-call request timeout in ms. Default: 120000 (2 min). */

@@ -54,6 +54,35 @@ const VALUE_FLAGS = new Set([
   "timeout",
 ]);
 
+const SHARED_FLAGS = [
+  "provider",
+  "base-url",
+  "api-key",
+  "concurrency",
+  "timeout",
+  "no-structured-output",
+  "json",
+  "help",
+  "version",
+];
+
+const COMMAND_ALLOWED_FLAGS: Record<string, Set<string>> = {
+  gate: new Set([
+    ...SHARED_FLAGS,
+    "gate",
+    "preset",
+    "spec",
+    "intent",
+    "reliability",
+    "image",
+    "models",
+    "reference",
+    "context-hint",
+  ]),
+  score: new Set([...SHARED_FLAGS, "images", "image", "model", "reference", "rubric"]),
+  ping: new Set([...SHARED_FLAGS, "model"]),
+};
+
 class CliUsageError extends Error {}
 
 const HELP_TEXT = `Usage:
@@ -68,7 +97,7 @@ Gate options:
   --preset <human|orc>               Built-in anatomy preset (anatomy gate)
   --spec <path>                      JSON spec file (identity, anatomy, or framing)
   --intent <text>                    Inline framing intent description (framing gate)
-  --reference <path>                 Canonical reference image path (identity gate)
+  --reference <path>                 Canonical reference image path (identity, anatomy, or framing gate)
   --reliability <path>               JSON ReliabilityMatrix file
   --context-hint <text>              Optional context hint (identity gate)
 
@@ -167,6 +196,13 @@ function parseCliArgs(argv: string[]): ParsedArgs {
   return { command: positionals[0], flags, bools };
 }
 
+function optionalFlag(flags: Record<string, string>, name: string): string | undefined {
+  if (flags[name] === undefined) return undefined;
+  const v = flags[name].trim();
+  if (!v) throw new CliUsageError(`Flag --${name} must be non-empty`);
+  return v;
+}
+
 function requireFlag(flags: Record<string, string>, name: string): string {
   const v = flags[name]?.trim();
   if (!v) throw new CliUsageError(`Missing required flag --${name}`);
@@ -238,9 +274,65 @@ async function readPackageVersion(): Promise<string> {
   return pkg.version ?? "0.0.0";
 }
 
-function formatVerdictSummary(gate: string, passed: boolean, failures: string[]): string {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function assertAllowedFlags(command: string, flags: Record<string, string>): void {
+  const allowed = COMMAND_ALLOWED_FLAGS[command];
+  if (!allowed) return;
+  for (const name of Object.keys(flags)) {
+    if (!allowed.has(name)) {
+      throw new CliUsageError(`Flag --${name} is not supported for the ${command} command`);
+    }
+  }
+}
+
+function assertNonEmptyStringField(
+  item: Record<string, unknown>,
+  field: string,
+  label: string,
+  index: number,
+): void {
+  const value = item[field];
+  if (typeof value !== "string" || !value.trim()) {
+    throw new CliUsageError(`${label} item #${index + 1} must include a non-empty "${field}" string`);
+  }
+}
+
+function validateArrayItems(
+  container: unknown,
+  arrayKey: string,
+  label: string,
+  specPath: string,
+  validateItem: (item: Record<string, unknown>, index: number) => void,
+): void {
+  if (!isPlainObject(container) || !Array.isArray(container[arrayKey]) || container[arrayKey].length === 0) {
+    throw new CliUsageError(`${label} (${specPath}) must include a non-empty "${arrayKey}" array`);
+  }
+  const items = container[arrayKey] as unknown[];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!isPlainObject(item)) {
+      throw new CliUsageError(`${label} item #${i + 1} must be a JSON object`);
+    }
+    assertNonEmptyStringField(item, "key", label, i);
+    validateItem(item, i);
+  }
+}
+
+function formatVerdictSummary(
+  gate: string,
+  passed: boolean,
+  failures: string[],
+  modelErrors?: string[],
+): string {
   const lines = [`${passed ? "PASS" : "FAIL"} (${gate})`];
   for (const f of failures) lines.push(`  - ${f}`);
+  if (modelErrors && modelErrors.length > 0) {
+    lines.push("Model errors (partial):");
+    for (const e of modelErrors) lines.push(`  - ${e}`);
+  }
   return lines.join("\n");
 }
 
@@ -254,84 +346,137 @@ async function handleGate(
   const imagePath = requireFlag(flags, "image");
   const models = parseCsvList(requireFlag(flags, "models"), "models");
   const asJson = bools.has("json");
-  const reliability = flags.reliability
-    ? await readJsonFile<ReliabilityMatrix>(flags.reliability, "--reliability")
+  const reliabilityPath = optionalFlag(flags, "reliability");
+  const referencePath = optionalFlag(flags, "reference");
+  const reliability = reliabilityPath
+    ? await readJsonFile<ReliabilityMatrix>(reliabilityPath, "--reliability")
     : undefined;
-  if (reliability !== undefined && (typeof reliability !== "object" || reliability === null || Array.isArray(reliability))) {
-    throw new CliUsageError(`Reliability file (${flags.reliability}) must be a JSON object`);
+  if (reliability !== undefined && !isPlainObject(reliability)) {
+    throw new CliUsageError(`Reliability file (${reliabilityPath}) must be a JSON object`);
   }
 
   if (gate === "identity") {
-    if (flags.preset) throw new CliUsageError("--preset is only supported for the anatomy gate");
-    if (flags.intent) throw new CliUsageError("--intent is only supported for the framing gate");
+    if (flags.preset !== undefined) throw new CliUsageError("--preset is only supported for the anatomy gate");
+    if (flags.intent !== undefined) throw new CliUsageError("--intent is only supported for the framing gate");
     const specPath = requireFlag(flags, "spec");
     const rawSpec = await readJsonFile<
       CharacterIdentitySpec & { reliability?: ReliabilityMatrix }
     >(specPath, "--spec");
-    if (!rawSpec || !Array.isArray(rawSpec.features) || rawSpec.features.length === 0) {
-      throw new CliUsageError(`Identity spec (${specPath}) must include a non-empty "features" array`);
+    validateArrayItems(rawSpec, "features", "Identity spec", specPath, (item, i) => {
+      assertNonEmptyStringField(item, "question", "Identity spec", i);
+      if (typeof item.required !== "boolean") {
+        throw new CliUsageError(`Identity spec item #${i + 1} must include a boolean "required" field`);
+      }
+    });
+    if (rawSpec.reliability !== undefined && !isPlainObject(rawSpec.reliability)) {
+      throw new CliUsageError(`Identity spec (${specPath}) "reliability" must be a JSON object`);
     }
     const verdict = await gradeIdentity({
       imagePath,
-      referenceImagePath: flags.reference,
+      referenceImagePath: referencePath,
       spec: rawSpec,
       contextHint: flags["context-hint"],
       models,
       reliability: reliability ?? rawSpec.reliability,
       config,
     });
-    io.stdout(asJson ? JSON.stringify(verdict) : formatVerdictSummary(gate, verdict.passed, verdict.failures));
+    io.stdout(
+      asJson
+        ? JSON.stringify(verdict)
+        : formatVerdictSummary(gate, verdict.passed, verdict.failures, verdict.modelErrors),
+    );
     return verdict.passed ? 0 : 1;
   }
 
   if (gate === "anatomy") {
-    if (flags.reference) throw new CliUsageError("--reference is not supported for the anatomy gate");
-    if (flags.intent) throw new CliUsageError("--intent is only supported for the framing gate");
-    if (flags.preset && flags.spec) {
+    if (flags.intent !== undefined) throw new CliUsageError("--intent is only supported for the framing gate");
+    if (flags["context-hint"] !== undefined) {
+      throw new CliUsageError("--context-hint is only supported for the identity gate");
+    }
+    if (flags.preset !== undefined && flags.spec !== undefined) {
       throw new CliUsageError("Specify either --preset or --spec for anatomy gate, not both");
     }
     let spec: AnatomySpec;
-    if (flags.preset) {
+    if (flags.preset !== undefined) {
       if (flags.preset === "human") spec = { ...HUMAN_ANATOMY };
       else if (flags.preset === "orc") spec = { ...ORC_ANATOMY };
       else throw new CliUsageError(`Unknown --preset "${flags.preset}" (expected "human" or "orc")`);
-    } else if (flags.spec) {
+    } else if (flags.spec !== undefined) {
       const loaded = await readJsonFile<AnatomySpec>(flags.spec, "--spec");
-      if (!loaded || !Array.isArray(loaded.questions) || loaded.questions.length === 0) {
-        throw new CliUsageError(`Anatomy spec (${flags.spec}) must include a non-empty "questions" array`);
+      validateArrayItems(loaded, "questions", "Anatomy spec", flags.spec, (item, i) => {
+        assertNonEmptyStringField(item, "question", "Anatomy spec", i);
+        const acceptable = item.acceptableAnswers;
+        if (
+          !Array.isArray(acceptable) ||
+          acceptable.length === 0 ||
+          !acceptable.every(a => typeof a === "string" && a.trim().length > 0)
+        ) {
+          throw new CliUsageError(
+            `Anatomy spec item #${i + 1} must include a non-empty "acceptableAnswers" array of non-empty strings`,
+          );
+        }
+      });
+      if (loaded.reliability !== undefined && !isPlainObject(loaded.reliability)) {
+        throw new CliUsageError(`Anatomy spec (${flags.spec}) "reliability" must be a JSON object`);
       }
       spec = { ...loaded };
     } else {
       throw new CliUsageError("Anatomy gate requires --preset <human|orc> or --spec <path>");
     }
-    if (reliability) spec.reliability = reliability;
 
-    const verdict = await gradeAnatomy({ imagePath, spec, models, config });
-    io.stdout(asJson ? JSON.stringify(verdict) : formatVerdictSummary(gate, verdict.passed, verdict.failures));
+    const verdict = await gradeAnatomy({
+      imagePath,
+      referenceImagePath: referencePath,
+      spec,
+      models,
+      reliability,
+      config,
+    });
+    io.stdout(
+      asJson
+        ? JSON.stringify(verdict)
+        : formatVerdictSummary(gate, verdict.passed, verdict.failures, verdict.modelErrors),
+    );
     return verdict.passed ? 0 : 1;
   }
 
   if (gate === "framing") {
-    if (flags.reference) throw new CliUsageError("--reference is not supported for the framing gate");
-    if (flags.preset) throw new CliUsageError("--preset is only supported for the anatomy gate");
+    if (flags.preset !== undefined) throw new CliUsageError("--preset is only supported for the anatomy gate");
+    if (flags["context-hint"] !== undefined) {
+      throw new CliUsageError("--context-hint is only supported for the identity gate");
+    }
     let intent: FramingIntent;
-    if (flags.spec && flags.intent) {
+    if (flags.spec !== undefined && flags.intent !== undefined) {
       throw new CliUsageError("Specify either --spec or --intent for framing gate, not both");
     }
-    if (flags.spec) {
+    if (flags.spec !== undefined) {
       const loaded = await readJsonFile<FramingIntent>(flags.spec, "--spec");
-      if (!loaded || typeof loaded.description !== "string" || !loaded.description.trim()) {
+      if (!isPlainObject(loaded) || typeof loaded.description !== "string" || !loaded.description.trim()) {
         throw new CliUsageError(`Framing spec (${flags.spec}) must include a non-empty "description"`);
       }
       intent = loaded;
-    } else if (flags.intent) {
+    } else if (flags.intent !== undefined) {
+      if (!flags.intent.trim()) {
+        throw new CliUsageError("Flag --intent must be non-empty");
+      }
       intent = { description: flags.intent };
     } else {
       throw new CliUsageError("Framing gate requires --spec <path> or --intent <text>");
     }
 
-    const verdict = await gradeFraming({ imagePath, intent, models, reliability, config });
-    io.stdout(asJson ? JSON.stringify(verdict) : formatVerdictSummary(gate, verdict.passed, verdict.failures));
+    const verdict = await gradeFraming({
+      imagePath,
+      referenceImagePath: referencePath,
+      intent,
+      models,
+      reliability,
+      config,
+    });
+    io.stdout(
+      asJson
+        ? JSON.stringify(verdict)
+        : formatVerdictSummary(gate, verdict.passed, verdict.failures, verdict.modelErrors),
+    );
     return verdict.passed ? 0 : 1;
   }
 
@@ -348,16 +493,20 @@ async function handleScore(
   if (!imagesRaw) throw new CliUsageError("Missing required flag --images");
   const imagePaths = parseCsvList(imagesRaw, flags.images ? "images" : "image");
   const model = requireFlag(flags, "model");
-  const rubric = flags.rubric
-    ? await readJsonFile<QualityRubric>(flags.rubric, "--rubric")
+  const referencePath = optionalFlag(flags, "reference");
+  const rubricPath = optionalFlag(flags, "rubric");
+  const rubric = rubricPath
+    ? await readJsonFile<QualityRubric>(rubricPath, "--rubric")
     : undefined;
-  if (rubric !== undefined && (!Array.isArray(rubric.aspects) || rubric.aspects.length === 0)) {
-    throw new CliUsageError(`Rubric file (${flags.rubric}) must include a non-empty "aspects" array`);
+  if (rubric !== undefined) {
+    validateArrayItems(rubric, "aspects", "Rubric file", rubricPath!, (item, i) => {
+      assertNonEmptyStringField(item, "description", "Rubric file", i);
+    });
   }
 
   const result = await pickBestByQuality({
     imagePaths,
-    referenceImagePath: flags.reference,
+    referenceImagePath: referencePath,
     model,
     rubric,
     config,
@@ -405,6 +554,7 @@ export async function runCli(argv: string[], io: CliIo = DEFAULT_IO): Promise<nu
     }
 
     const config = buildClientConfig(parsed.flags, parsed.bools);
+    assertAllowedFlags(parsed.command, parsed.flags);
 
     switch (parsed.command) {
       case "gate":
