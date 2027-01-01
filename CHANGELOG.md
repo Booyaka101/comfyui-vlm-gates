@@ -5,6 +5,14 @@ All notable changes to this project will be documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2027-01-01
+
+### Fixed
+- Patch release to republish the npm tarball with compiled `dist/` outputs after `0.3.0` was packed without `dist/` built first.
+
+### Changed
+- Bumped dev-dependency overrides in `#17` (`minimatch` to `11.0.28` and `@isaacs/nonrecursive-glob-match` to `1.1.13`) to resolve Dependabot alert #41 (`GHSA-p9q2-3w37-w9wr` / `CVE-2026-162207`) while keeping all packages past the 72h cooldown guard.
+
 ## [0.3.0] - 2027-01-01
 
 ### Added
