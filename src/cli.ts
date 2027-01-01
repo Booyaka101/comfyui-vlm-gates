@@ -196,6 +196,13 @@ function parseCliArgs(argv: string[]): ParsedArgs {
   return { command: positionals[0], flags, bools };
 }
 
+function optionalFlag(flags: Record<string, string>, name: string): string | undefined {
+  if (flags[name] === undefined) return undefined;
+  const v = flags[name].trim();
+  if (!v) throw new CliUsageError(`Flag --${name} must be non-empty`);
+  return v;
+}
+
 function requireFlag(flags: Record<string, string>, name: string): string {
   const v = flags[name]?.trim();
   if (!v) throw new CliUsageError(`Missing required flag --${name}`);
@@ -339,11 +346,13 @@ async function handleGate(
   const imagePath = requireFlag(flags, "image");
   const models = parseCsvList(requireFlag(flags, "models"), "models");
   const asJson = bools.has("json");
-  const reliability = flags.reliability
-    ? await readJsonFile<ReliabilityMatrix>(flags.reliability, "--reliability")
+  const reliabilityPath = optionalFlag(flags, "reliability");
+  const referencePath = optionalFlag(flags, "reference");
+  const reliability = reliabilityPath
+    ? await readJsonFile<ReliabilityMatrix>(reliabilityPath, "--reliability")
     : undefined;
   if (reliability !== undefined && !isPlainObject(reliability)) {
-    throw new CliUsageError(`Reliability file (${flags.reliability}) must be a JSON object`);
+    throw new CliUsageError(`Reliability file (${reliabilityPath}) must be a JSON object`);
   }
 
   if (gate === "identity") {
@@ -364,7 +373,7 @@ async function handleGate(
     }
     const verdict = await gradeIdentity({
       imagePath,
-      referenceImagePath: flags.reference,
+      referenceImagePath: referencePath,
       spec: rawSpec,
       contextHint: flags["context-hint"],
       models,
@@ -417,7 +426,7 @@ async function handleGate(
 
     const verdict = await gradeAnatomy({
       imagePath,
-      referenceImagePath: flags.reference,
+      referenceImagePath: referencePath,
       spec,
       models,
       reliability,
@@ -457,7 +466,7 @@ async function handleGate(
 
     const verdict = await gradeFraming({
       imagePath,
-      referenceImagePath: flags.reference,
+      referenceImagePath: referencePath,
       intent,
       models,
       reliability,
@@ -484,18 +493,20 @@ async function handleScore(
   if (!imagesRaw) throw new CliUsageError("Missing required flag --images");
   const imagePaths = parseCsvList(imagesRaw, flags.images ? "images" : "image");
   const model = requireFlag(flags, "model");
-  const rubric = flags.rubric
-    ? await readJsonFile<QualityRubric>(flags.rubric, "--rubric")
+  const referencePath = optionalFlag(flags, "reference");
+  const rubricPath = optionalFlag(flags, "rubric");
+  const rubric = rubricPath
+    ? await readJsonFile<QualityRubric>(rubricPath, "--rubric")
     : undefined;
   if (rubric !== undefined) {
-    validateArrayItems(rubric, "aspects", "Rubric file", flags.rubric, (item, i) => {
+    validateArrayItems(rubric, "aspects", "Rubric file", rubricPath!, (item, i) => {
       assertNonEmptyStringField(item, "description", "Rubric file", i);
     });
   }
 
   const result = await pickBestByQuality({
     imagePaths,
-    referenceImagePath: flags.reference,
+    referenceImagePath: referencePath,
     model,
     rubric,
     config,
