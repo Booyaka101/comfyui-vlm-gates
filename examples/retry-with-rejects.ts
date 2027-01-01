@@ -17,6 +17,9 @@ import { gradeIdentity } from "../src/index.js";
 import type { CharacterIdentitySpec } from "../src/index.js";
 import { existsSync, copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const EXAMPLE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 const MAX_ATTEMPTS = 3;
 
@@ -29,7 +32,7 @@ interface RenderConfig {
 // REPLACE with your actual render pipeline (Comfy, diffusers, etc).
 async function renderImage(_config: RenderConfig): Promise<void> {
   // mock: assumes you have a sample image at examples/sample.png
-  const sample = path.join(__dirname, "sample.png");
+  const sample = path.join(EXAMPLE_DIR, "sample.png");
   if (!existsSync(sample)) {
     throw new Error(`mock render needs ${sample} — replace with your real pipeline`);
   }

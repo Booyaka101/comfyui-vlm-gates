@@ -12,6 +12,8 @@ const DEFAULT_TIMEOUT = 120_000;
 const DEFAULT_PING_TIMEOUT = 5_000;
 const DEFAULT_NUM_PREDICT = 2048;
 const DEFAULT_TEMPERATURE = 0.05;
+const OPENAI_REASONING_MODEL_RE = /^(o[134]\b|o[134]-|gpt-5)/i;
+const SCHEMA_REJECTION_RE = /(?<![a-z])(response_format|json_schema|schema|format)(?![a-z])/i;
 
 export interface AskVlmParams {
   model: string;
@@ -119,11 +121,36 @@ function resolveBaseUrl(config: VlmClientConfig, provider: VlmProvider): string 
   return raw.replace(/\/+$/, "");
 }
 
-function resolveOpenAiPath(baseUrl: string, suffix: "/chat/completions" | "/models"): string {
-  if (/\/(v1|openai)$/.test(baseUrl)) {
-    return `${baseUrl}${suffix}`;
+/** Append `/v1` plus `suffix` unless `baseUrl` already ends in a version segment or `/openai`. */
+export function resolveOpenAiPath(baseUrl: string, suffix: "/chat/completions" | "/models"): string {
+  const normalized = baseUrl.replace(/\/+$/, "");
+  if (/\/(?:v\d+(?:alpha|beta\d*)?|openai)$/i.test(normalized)) {
+    return `${normalized}${suffix}`;
   }
-  return `${baseUrl}/v1${suffix}`;
+  return `${normalized}/v1${suffix}`;
+}
+
+function isOpenAiReasoningModel(model: string): boolean {
+  return OPENAI_REASONING_MODEL_RE.test(model.trim());
+}
+
+function resolveOpenAiTokenLimitParam(
+  config: VlmClientConfig,
+  isReasoningModel: boolean,
+): "max_tokens" | "max_completion_tokens" {
+  if (config.tokenLimitParam && config.tokenLimitParam !== "auto") {
+    return config.tokenLimitParam;
+  }
+  return isReasoningModel ? "max_completion_tokens" : "max_tokens";
+}
+
+function resolveTemperature(
+  config: VlmClientConfig,
+  omitByDefault: boolean,
+): number | undefined {
+  if (config.temperature === null) return undefined;
+  if (config.temperature !== undefined) return config.temperature;
+  return omitByDefault ? undefined : DEFAULT_TEMPERATURE;
 }
 
 function hasHeaderCaseInsensitive(headers: Record<string, string>, target: string): boolean {
@@ -201,9 +228,15 @@ function buildOllamaBody(params: {
   prompt: string;
   images: EncodedImage[];
   format: Record<string, unknown> | "json";
-  temperature: number;
+  temperature: number | undefined;
   numPredict: number;
 }): Record<string, unknown> {
+  const options: Record<string, unknown> = {
+    num_predict: params.numPredict,
+  };
+  if (params.temperature !== undefined) {
+    options.temperature = params.temperature;
+  }
   return {
     model: params.model,
     messages: [
@@ -213,10 +246,7 @@ function buildOllamaBody(params: {
     stream: false,
     think: false,
     format: params.format,
-    options: {
-      temperature: params.temperature,
-      num_predict: params.numPredict,
-    },
+    options,
   };
 }
 
@@ -226,10 +256,11 @@ function buildOpenAiBody(params: {
   prompt: string;
   images: EncodedImage[];
   responseFormat: Record<string, unknown>;
-  temperature: number;
+  temperature: number | undefined;
   numPredict: number;
+  tokenLimitParam: "max_tokens" | "max_completion_tokens";
 }): Record<string, unknown> {
-  return {
+  const body: Record<string, unknown> = {
     model: params.model,
     messages: [
       { role: "system", content: params.system },
@@ -244,10 +275,13 @@ function buildOpenAiBody(params: {
         ],
       },
     ],
-    temperature: params.temperature,
-    max_tokens: params.numPredict,
+    [params.tokenLimitParam]: params.numPredict,
     response_format: params.responseFormat,
   };
+  if (params.temperature !== undefined) {
+    body.temperature = params.temperature;
+  }
+  return body;
 }
 
 async function postJsonWithSchemaFallback(params: {
@@ -268,8 +302,10 @@ async function postJsonWithSchemaFallback(params: {
   });
 
   if (r.status === 400 && fallbackBody) {
-    // Drain the rejected response body before issuing the relaxed fallback call.
-    await r.text().catch(() => "");
+    const errBody = await r.text().catch(() => "");
+    if (!SCHEMA_REJECTION_RE.test(errBody)) {
+      throw new Error(`${provider} ${model} returned ${r.status}: ${errBody.slice(0, 300)}`);
+    }
     r = await fetch(url, {
       method: "POST",
       headers,
@@ -344,7 +380,8 @@ export async function askVlm(params: AskVlmParams): Promise<VlmAnswer> {
   const provider = resolveProvider(config);
   const baseUrl = resolveBaseUrl(config, provider);
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT;
-  const temperature = config.temperature ?? DEFAULT_TEMPERATURE;
+  const isReasoningModel = provider === "openai" && isOpenAiReasoningModel(model);
+  const temperature = resolveTemperature(config, isReasoningModel);
   const numPredict = config.numPredict ?? DEFAULT_NUM_PREDICT;
   const useSchema = (config.structuredOutput ?? true) && responseSchema !== undefined;
   const headers = buildHeaders(config, true);
@@ -356,6 +393,7 @@ export async function askVlm(params: AskVlmParams): Promise<VlmAnswer> {
 
   if (provider === "openai") {
     url = resolveOpenAiPath(baseUrl, "/chat/completions");
+    const tokenLimitParam = resolveOpenAiTokenLimitParam(config, isReasoningModel);
     const jsonObjectFormat = { type: "json_object" };
     const primaryFormat = useSchema
       ? {
@@ -375,6 +413,7 @@ export async function askVlm(params: AskVlmParams): Promise<VlmAnswer> {
       responseFormat: primaryFormat,
       temperature,
       numPredict,
+      tokenLimitParam,
     });
     if (useSchema) {
       fallbackBody = buildOpenAiBody({
@@ -385,6 +424,7 @@ export async function askVlm(params: AskVlmParams): Promise<VlmAnswer> {
         responseFormat: jsonObjectFormat,
         temperature,
         numPredict,
+        tokenLimitParam,
       });
     }
   } else {

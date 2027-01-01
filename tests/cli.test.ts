@@ -177,6 +177,8 @@ describe("CLI (runCli)", () => {
           "framing",
           "--intent",
           "close-up portrait",
+          "--reference",
+          fixtures.refPngPath,
           "--image",
           fixtures.pngPath,
           "--models",
@@ -189,6 +191,100 @@ describe("CLI (runCli)", () => {
       ),
     ).toBe(0);
     expect(JSON.parse(frameCap.out.join("\n")).passed).toBe(true);
+    const frameImages = (srv.requests[1].bodyJson as { messages: Array<{ images?: string[] }> }).messages[1].images;
+    expect(frameImages).toEqual([REF_PNG_BYTES.toString("base64"), PNG_BYTES.toString("base64")]);
+
+    const anatRefCap = captureIo();
+    expect(
+      await runCli(
+        [
+          "gate",
+          "--gate",
+          "anatomy",
+          "--preset",
+          "human",
+          "--reference",
+          fixtures.refPngPath,
+          "--image",
+          fixtures.pngPath,
+          "--models",
+          "m1",
+          "--base-url",
+          srv.baseUrl,
+        ],
+        anatRefCap.io,
+      ),
+    ).toBe(0);
+    const anatRefImages = (srv.requests[2].bodyJson as { messages: Array<{ images?: string[] }> }).messages[1].images;
+    expect(anatRefImages).toEqual([REF_PNG_BYTES.toString("base64"), PNG_BYTES.toString("base64")]);
+  });
+
+  it("reports partial modelErrors in both JSON and text CLI output", async () => {
+    const srv = await mountServer((req, res) => {
+      const body = req.bodyJson as { model: string };
+      if (body.model === "flaky") {
+        sendJson(res, 500, { error: "boom" });
+        return;
+      }
+      sendJson(res, 200, {
+        message: {
+          content: JSON.stringify({
+            answers: {
+              shot_type: "close-up",
+              subject_count: "1",
+              subject_facing: "toward camera",
+              match_intent: "matches",
+              match_reason: "Matches",
+            },
+          }),
+        },
+      });
+    });
+
+    const jsonCap = captureIo();
+    expect(
+      await runCli(
+        [
+          "gate",
+          "--gate",
+          "framing",
+          "--intent",
+          "close-up",
+          "--image",
+          fixtures.pngPath,
+          "--models",
+          "good,flaky",
+          "--base-url",
+          srv.baseUrl,
+          "--json",
+        ],
+        jsonCap.io,
+      ),
+    ).toBe(0);
+    const parsed = JSON.parse(jsonCap.out.join("\n")) as { modelErrors?: string[] };
+    expect(parsed.modelErrors).toHaveLength(1);
+    expect(parsed.modelErrors?.[0]).toContain("flaky");
+
+    const textCap = captureIo();
+    expect(
+      await runCli(
+        [
+          "gate",
+          "--gate",
+          "framing",
+          "--intent",
+          "close-up",
+          "--image",
+          fixtures.pngPath,
+          "--models",
+          "good,flaky",
+          "--base-url",
+          srv.baseUrl,
+        ],
+        textCap.io,
+      ),
+    ).toBe(0);
+    expect(textCap.out.join("\n")).toContain("Model errors (partial):");
   });
 
   it("supports score and ping subcommands across providers", async () => {
@@ -274,14 +370,41 @@ describe("CLI (runCli)", () => {
   });
 
   it("returns exit code 2 on CLI validation and network errors", async () => {
+    const badIdentitySpec = join(fixtures.dir, "bad-identity.json");
+    const badAnatomySpec = join(fixtures.dir, "bad-anatomy.json");
+    const badAnatomyEmptyAns = join(fixtures.dir, "bad-anatomy-empty.json");
+    const badFramingSpec = join(fixtures.dir, "bad-framing.json");
+    const badRubric = join(fixtures.dir, "bad-rubric.json");
+    await Promise.all([
+      writeFile(badIdentitySpec, JSON.stringify({ name: "X", features: [{ key: "k", question: "q" }] })),
+      writeFile(badAnatomySpec, JSON.stringify({ name: "X", questions: [{ key: "k", acceptableAnswers: ["ok"] }] })),
+      writeFile(
+        badAnatomyEmptyAns,
+        JSON.stringify({ name: "X", questions: [{ key: "k", question: "q", acceptableAnswers: [""] }] }),
+      ),
+      writeFile(badFramingSpec, JSON.stringify([])),
+      writeFile(badRubric, JSON.stringify({ aspects: [{ key: "lighting" }] })),
+    ]);
+
     const cases: string[][] = [
       [],
       ["unknown-cmd"],
       ["gate", "--gate", "identity"],
       ["gate", "--gate", "bogus", "--image", fixtures.pngPath, "--models", "m1"],
       ["gate", "--gate", "anatomy", "--preset", "human", "--spec", "x.json", "--image", fixtures.pngPath, "--models", "m1"],
-      ["gate", "--gate", "anatomy", "--preset", "human", "--reference", fixtures.refPngPath, "--image", fixtures.pngPath, "--models", "m1"],
-      ["gate", "--gate", "framing", "--intent", "wide", "--reference", fixtures.refPngPath, "--image", fixtures.pngPath, "--models", "m1"],
+      ["gate", "--gate", "anatomy", "--preset", "human", "--context-hint", "h", "--image", fixtures.pngPath, "--models", "m1"],
+      ["gate", "--gate", "framing", "--intent", "wide", "--context-hint", "h", "--image", fixtures.pngPath, "--models", "m1"],
+      ["gate", "--gate", "framing", "--intent", "   ", "--image", fixtures.pngPath, "--models", "m1"],
+      ["gate", "--gate", "identity", "--spec", badIdentitySpec, "--image", fixtures.pngPath, "--models", "m1"],
+      ["gate", "--gate", "anatomy", "--spec", badAnatomySpec, "--image", fixtures.pngPath, "--models", "m1"],
+      ["gate", "--gate", "anatomy", "--spec", badAnatomyEmptyAns, "--image", fixtures.pngPath, "--models", "m1"],
+      ["gate", "--gate", "framing", "--spec", badFramingSpec, "--image", fixtures.pngPath, "--models", "m1"],
+      ["gate", "--gate", "identity", "--spec", badIdentitySpec, "--image", fixtures.pngPath, "--models", "m1", "--model", "m1"],
+      ["score", "--images", fixtures.pngPath, "--model", "m1", "--rubric", badRubric],
+      ["score", "--images", fixtures.pngPath, "--model", "m1", "--models", "m1"],
+      ["score", "--images", fixtures.pngPath, "--model", "m1", "--gate", "identity"],
+      ["ping", "--model", "m1", "--image", fixtures.pngPath],
+      ["ping", "--model", "m1", "--reference", fixtures.refPngPath],
       ["ping", "--model", "m1", "--provider", "bad"],
       ["ping", "--model", "m1", "--concurrency", "0"],
       ["ping", "--model", "m1", "--concurrency", "-1"],

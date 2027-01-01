@@ -1,5 +1,11 @@
 import { afterEach, beforeAll, afterAll, describe, it, expect } from "vitest";
-import { askVlm, detectImageMime, extractFirstJsonObject, pingModel } from "../src/vlm-client.js";
+import {
+  askVlm,
+  detectImageMime,
+  extractFirstJsonObject,
+  pingModel,
+  resolveOpenAiPath,
+} from "../src/vlm-client.js";
 import {
   createTempFixtures,
   JPEG_BYTES,
@@ -292,6 +298,244 @@ describe("askVlm (OpenAI /v1/chat/completions)", () => {
         config: { provider: "openai", baseUrl: srv.baseUrl },
       }),
     ).rejects.toThrow(/non-JSON HTTP response/);
+  });
+
+  it("uses max_completion_tokens and omits temperature for GPT-5 and o-series models", async () => {
+    const srv = await mountServer((_req, res) => {
+      sendJson(res, 200, { choices: [{ message: { content: '{"answers":{"ok":"yes"}}' } }] });
+    });
+
+    for (const model of ["gpt-5-mini", "GPT-5", "o1", "o3-mini", "o4-mini"]) {
+      await askVlm({
+        model,
+        imagePath: fixtures.pngPath,
+        prompt: "p",
+        system: "s",
+        config: { provider: "openai", baseUrl: srv.baseUrl },
+      });
+      const body = srv.requests[srv.requests.length - 1].bodyJson as Record<string, unknown>;
+      expect(body.max_completion_tokens).toBe(2048);
+      expect("max_tokens" in body).toBe(false);
+      expect("temperature" in body).toBe(false);
+    }
+
+    // Explicit temperature override on reasoning model is sent.
+    await askVlm({
+      model: "gpt-5-mini",
+      imagePath: fixtures.pngPath,
+      prompt: "p",
+      system: "s",
+      config: { provider: "openai", baseUrl: srv.baseUrl, temperature: 0.2 },
+    });
+    const overrideBody = srv.requests[srv.requests.length - 1].bodyJson as Record<string, unknown>;
+    expect(overrideBody.max_completion_tokens).toBe(2048);
+    expect(overrideBody.temperature).toBe(0.2);
+
+    // Non-reasoning model preserves max_tokens and supports explicit temperature: 0 or null.
+    await askVlm({
+      model: "gpt-4o-mini",
+      imagePath: fixtures.pngPath,
+      prompt: "p",
+      system: "s",
+      config: { provider: "openai", baseUrl: srv.baseUrl, temperature: 0 },
+    });
+    const zeroTempBody = srv.requests[srv.requests.length - 1].bodyJson as Record<string, unknown>;
+    expect(zeroTempBody.max_tokens).toBe(2048);
+    expect("max_completion_tokens" in zeroTempBody).toBe(false);
+    expect(zeroTempBody.temperature).toBe(0);
+
+    await askVlm({
+      model: "gpt-4o-mini",
+      imagePath: fixtures.pngPath,
+      prompt: "p",
+      system: "s",
+      config: {
+        provider: "openai",
+        baseUrl: srv.baseUrl,
+        temperature: null,
+        tokenLimitParam: "max_completion_tokens",
+      },
+    });
+    const nullTempBody = srv.requests[srv.requests.length - 1].bodyJson as Record<string, unknown>;
+    expect(nullTempBody.max_completion_tokens).toBe(2048);
+    expect("max_tokens" in nullTempBody).toBe(false);
+    expect("temperature" in nullTempBody).toBe(false);
+
+    // Explicit max_tokens override on reasoning model keeps temperature omitted unless overridden.
+    await askVlm({
+      model: "gpt-5-mini",
+      imagePath: fixtures.pngPath,
+      prompt: "p",
+      system: "s",
+      config: { provider: "openai", baseUrl: srv.baseUrl, tokenLimitParam: "max_tokens" },
+    });
+    const forcedMaxTokensBody = srv.requests[srv.requests.length - 1].bodyJson as Record<string, unknown>;
+    expect(forcedMaxTokensBody.max_tokens).toBe(2048);
+    expect("max_completion_tokens" in forcedMaxTokensBody).toBe(false);
+    expect("temperature" in forcedMaxTokensBody).toBe(false);
+  });
+
+  it("omits temperature on Ollama when temperature is null and sends 0 when explicit", async () => {
+    const srv = await mountServer((_req, res) => {
+      sendJson(res, 200, { message: { content: '{"answers":{"ok":"yes"}}' } });
+    });
+
+    await askVlm({
+      model: "qwen3-vl:32b",
+      imagePath: fixtures.pngPath,
+      prompt: "p",
+      system: "s",
+      config: { baseUrl: srv.baseUrl, temperature: null },
+    });
+    const omittedOpts = (srv.requests[0].bodyJson as { options: Record<string, unknown> }).options;
+    expect("temperature" in omittedOpts).toBe(false);
+
+    await askVlm({
+      model: "qwen3-vl:32b",
+      imagePath: fixtures.pngPath,
+      prompt: "p",
+      system: "s",
+      config: { baseUrl: srv.baseUrl, temperature: 0 },
+    });
+    const zeroOpts = (srv.requests[1].bodyJson as { options: Record<string, unknown> }).options;
+    expect(zeroOpts.temperature).toBe(0);
+  });
+
+  it("only retries HTTP 400 when the error body indicates schema or format rejection", async () => {
+    let mode: "max_tokens" | "information" | "response_format" | "ollama_bad" = "max_tokens";
+    const srv = await mountServer((_req, res) => {
+      if (mode === "max_tokens") {
+        sendJson(res, 400, {
+          error: { message: "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead." },
+        });
+        return;
+      }
+      if (mode === "information") {
+        sendJson(res, 400, { error: { message: "Model not found; more information in docs" } });
+        return;
+      }
+      if (mode === "ollama_bad") {
+        sendJson(res, 400, { error: "invalid image data" });
+        return;
+      }
+      sendJson(res, 400, { error: { message: "Invalid value for 'response_format'" } });
+    });
+
+    const schema = { type: "object", additionalProperties: false, required: [], properties: {} };
+
+    await expect(
+      askVlm({
+        model: "gpt-4o-mini",
+        imagePath: fixtures.pngPath,
+        prompt: "p",
+        system: "s",
+        responseSchema: schema,
+        config: { provider: "openai", baseUrl: srv.baseUrl },
+      }),
+    ).rejects.toThrow(/max_completion_tokens/);
+    expect(srv.requests).toHaveLength(1);
+
+    mode = "information";
+    await expect(
+      askVlm({
+        model: "missing-model",
+        imagePath: fixtures.pngPath,
+        prompt: "p",
+        system: "s",
+        responseSchema: schema,
+        config: { provider: "openai", baseUrl: srv.baseUrl },
+      }),
+    ).rejects.toThrow(/Model not found/);
+    expect(srv.requests).toHaveLength(2);
+
+    mode = "ollama_bad";
+    await expect(
+      askVlm({
+        model: "qwen3-vl:32b",
+        imagePath: fixtures.pngPath,
+        prompt: "p",
+        system: "s",
+        responseSchema: schema,
+        config: { baseUrl: srv.baseUrl },
+      }),
+    ).rejects.toThrow(/invalid image data/);
+    expect(srv.requests).toHaveLength(3);
+
+    mode = "response_format";
+    await expect(
+      askVlm({
+        model: "gpt-4o-mini",
+        imagePath: fixtures.pngPath,
+        prompt: "p",
+        system: "s",
+        responseSchema: schema,
+        config: { provider: "openai", baseUrl: srv.baseUrl },
+      }),
+    ).rejects.toThrow(/response_format/);
+    expect(srv.requests).toHaveLength(5);
+  });
+
+  it("handles /v1beta and /v2 endpoints without duplicating /v1", async () => {
+    const srv = await mountServer((req, res) => {
+      if (req.url === "/v1beta/chat/completions" || req.url === "/v2/chat/completions") {
+        sendJson(res, 200, { choices: [{ message: { content: '{"answers":{"a":"ok"}}' } }] });
+        return;
+      }
+      sendJson(res, 404, { error: `unexpected path ${req.url}` });
+    });
+
+    const v1beta = await askVlm({
+      model: "gemini-2.5-flash",
+      imagePath: fixtures.pngPath,
+      prompt: "p",
+      system: "s",
+      config: { provider: "openai", baseUrl: `${srv.baseUrl}/v1beta` },
+    });
+    expect(v1beta.answers).toEqual({ a: "ok" });
+
+    const v2 = await askVlm({
+      model: "custom-vlm",
+      imagePath: fixtures.pngPath,
+      prompt: "p",
+      system: "s",
+      config: { provider: "openai", baseUrl: `${srv.baseUrl}/v2` },
+    });
+    expect(v2.answers).toEqual({ a: "ok" });
+  });
+});
+
+describe("resolveOpenAiPath", () => {
+  it("recognizes versioned and /openai suffixes and appends /v1 otherwise", () => {
+    expect(resolveOpenAiPath("https://api.openai.com", "/chat/completions")).toBe(
+      "https://api.openai.com/v1/chat/completions",
+    );
+    expect(resolveOpenAiPath("https://api.openai.com/", "/models")).toBe(
+      "https://api.openai.com/v1/models",
+    );
+    expect(resolveOpenAiPath("https://api.openai.com/v1", "/chat/completions")).toBe(
+      "https://api.openai.com/v1/chat/completions",
+    );
+    expect(resolveOpenAiPath("https://generativelanguage.googleapis.com/v1beta", "/chat/completions")).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/chat/completions",
+    );
+    expect(
+      resolveOpenAiPath("https://generativelanguage.googleapis.com/v1beta/openai", "/chat/completions"),
+    ).toBe("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
+    expect(resolveOpenAiPath("https://example.com/v1beta2", "/models")).toBe(
+      "https://example.com/v1beta2/models",
+    );
+    expect(resolveOpenAiPath("https://example.com/v1alpha", "/models")).toBe(
+      "https://example.com/v1alpha/models",
+    );
+    expect(resolveOpenAiPath("https://example.com/v2", "/chat/completions")).toBe(
+      "https://example.com/v2/chat/completions",
+    );
+    expect(resolveOpenAiPath("https://example.com/openai", "/chat/completions")).toBe(
+      "https://example.com/openai/chat/completions",
+    );
+    expect(resolveOpenAiPath("https://example.com/custom-v2", "/chat/completions")).toBe(
+      "https://example.com/custom-v2/v1/chat/completions",
+    );
   });
 });
 

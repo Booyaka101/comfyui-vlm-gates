@@ -12,6 +12,7 @@
 // Core types
 export type {
   VlmProvider,
+  TokenLimitParam,
   VlmAnswer,
   ConsensusVerdict,
   VlmClientConfig,

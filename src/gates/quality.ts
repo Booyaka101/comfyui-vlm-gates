@@ -6,6 +6,7 @@
  */
 import { runWithConcurrency } from "../concurrency.js";
 import { askVlm, parseJsonObject } from "../vlm-client.js";
+import { formatReferenceLead, resolveImagePaths } from "./shared.js";
 import type { VlmClientConfig } from "../types.js";
 
 /** Single aspect to rate. */
@@ -61,7 +62,7 @@ function buildQualityPrompt(rubric: QualityRubric, hasReference: boolean): strin
   const items = rubric.aspects.map((a, i) => `${i + 1}. ${a.key}: ${a.description}`).join("\n");
   const fields = rubric.aspects.map(a => `    "${a.key}": <1-${max}>`).join(",\n");
   const lead = hasReference
-    ? `Two images are provided: Image 1 is the canonical reference, and Image 2 is the candidate render. Rate Image 2 on each aspect (1-${max} each), comparing Image 2 against Image 1 for identity consistency:`
+    ? formatReferenceLead(`Rate Image 2 on each aspect (1-${max} each), comparing Image 2 against Image 1 for identity consistency:`)
     : `Rate this image on each aspect (1-${max} each):`;
   return `${lead}
 
@@ -99,6 +100,19 @@ function buildQualitySchema(rubric: QualityRubric, maxPerAspect: number): Record
   };
 }
 
+function parseAspectScore(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
 export async function scoreImageQuality(params: {
   imagePath: string;
   referenceImagePath?: string;
@@ -112,7 +126,7 @@ export async function scoreImageQuality(params: {
     throw new RangeError(`rubric.maxPerAspect must be a positive integer, got ${String(maxPerAspect)}`);
   }
   const maxTotal = rubric.aspects.length * maxPerAspect;
-  const imagePaths = referenceImagePath ? [referenceImagePath, imagePath] : [imagePath];
+  const imagePaths = resolveImagePaths(imagePath, referenceImagePath);
 
   const a = await askVlm({
     model,
@@ -133,13 +147,27 @@ export async function scoreImageQuality(params: {
 
   const scoreMap = rawScores as Record<string, unknown>;
   const scores: Record<string, number> = {};
+  const invalidKeys: string[] = [];
   let total = 0;
   for (const aspect of rubric.aspects) {
-    const v = scoreMap[aspect.key];
-    const n = typeof v === "number" ? v : Number(v);
-    const clamped = Number.isFinite(n) ? Math.max(0, Math.min(maxPerAspect, Math.round(n))) : 0;
+    if (!Object.hasOwn(scoreMap, aspect.key)) {
+      invalidKeys.push(aspect.key);
+      continue;
+    }
+    const n = parseAspectScore(scoreMap[aspect.key]);
+    if (n === null) {
+      invalidKeys.push(aspect.key);
+      continue;
+    }
+    const clamped = Math.max(0, Math.min(maxPerAspect, Math.round(n)));
     scores[aspect.key] = clamped;
     total += clamped;
+  }
+
+  if (invalidKeys.length > 0) {
+    throw new Error(
+      `scoreImageQuality (${model}) missing/invalid aspect score(s): ${invalidKeys.join(", ")}`,
+    );
   }
 
   return {
